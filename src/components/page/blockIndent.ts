@@ -1,10 +1,19 @@
 import { createExtension, FilePanelExtension, FormattingToolbarExtension, SuggestionMenu } from '@blocknote/core'
+import type { BlockNoteEditor } from '@blocknote/core'
 import { Plugin, TextSelection } from '@tiptap/pm/state'
 
 const focusedControls = 'input, textarea, select, button, [contenteditable="false"], [role="button"], [role="combobox"]'
+const listItemTypes = new Set(['toggleListItem', 'bulletListItem', 'numberedListItem', 'checkListItem'])
 
-export const PreserveSiblingsOnOutdent = createExtension(() => ({
-  key: 'waynoted-block-outdent',
+function canHandleTab(editor: BlockNoteEditor, event: KeyboardEvent) {
+  return editor.isEditable && !event.defaultPrevented && !event.isComposing &&
+    !editor.getExtension(SuggestionMenu)?.shown() &&
+    !editor.getExtension(FormattingToolbarExtension)?.store.state &&
+    editor.getExtension(FilePanelExtension)?.store.state === undefined
+}
+
+export const BlockIndentShortcuts = createExtension(() => ({
+  key: 'waynoted-block-indent',
   prosemirrorPlugins: [new Plugin({
     props: {
       handleDOMEvents: {
@@ -19,11 +28,49 @@ export const PreserveSiblingsOnOutdent = createExtension(() => ({
     },
   })],
   keyboardShortcuts: {
+    Tab: ({ editor, event }) => {
+      if (!canHandleTab(editor, event)) return false
+
+      return editor.transact(tr => {
+        const { selection, storedMarks } = tr
+        const cursor = selection instanceof TextSelection ? selection.$cursor : null
+        if (!cursor || cursor.depth < 2 || !listItemTypes.has(cursor.parent.type.name)) return false
+        const content = cursor.parent
+        const container = cursor.node(cursor.depth - 1)
+        if (container.type.name !== 'blockContainer') return false
+
+        let precedingBreak = -1
+        let lineStart = 0
+        let lineEnd = content.content.size
+        content.forEach((node, offset) => {
+          if (node.type.name !== 'hardBreak') return
+          if (offset < cursor.parentOffset) {
+            precedingBreak = offset
+            lineStart = offset + node.nodeSize
+          } else {
+            lineEnd = Math.min(lineEnd, offset)
+          }
+        })
+        if (precedingBreak === -1) return false
+
+        // Move this line and its inline formatting into the first child, leaving
+        // the parent and its existing descendants in place.
+        const line = content.content.cut(lineStart, lineEnd)
+        const child = container.type.create({ id: crypto.randomUUID() }, content.type.create(null, line))
+        const contentStart = cursor.start()
+        tr.delete(contentStart + precedingBreak, contentStart + lineEnd)
+        const groupStart = tr.mapping.map(cursor.after())
+        const childStart = groupStart + 1
+        if (container.lastChild?.type.name === 'blockGroup') tr.insert(childStart, child)
+        else tr.insert(groupStart, container.type.schema.nodes.blockGroup.create(null, child))
+        tr.setSelection(TextSelection.create(tr.doc, childStart + 2 + cursor.parentOffset - lineStart))
+        if (storedMarks) tr.setStoredMarks(storedMarks)
+        tr.scrollIntoView()
+        return true
+      })
+    },
     'Shift-Tab': ({ editor, event }) => {
-      if (!editor.isEditable || event.defaultPrevented || event.isComposing) return false
-      if (editor.getExtension(SuggestionMenu)?.shown() ||
-          editor.getExtension(FormattingToolbarExtension)?.store.state ||
-          editor.getExtension(FilePanelExtension)?.store.state !== undefined) return false
+      if (!canHandleTab(editor, event)) return false
 
       return editor.transact(tr => {
         const selection = tr.selection

@@ -54,6 +54,93 @@ test('Tab nests the selected subtree, and Shift+Tab lifts it without adopting la
   assert.equal(editor.prosemirrorState.selection.$head.parentOffset, 'target'.length)
 })
 
+test('Tab inside a numbered item indents only the current logical line', t => {
+  const { editor, press } = setup(t, [
+    { ...block('eight', [], 'numberedListItem'), props: { start: 8 } },
+    block('briefing', [block('existing')], 'numberedListItem', [
+      { type: 'text', text: 'Briefing\nDetalhes\n', styles: {} },
+      { type: 'text', text: '"Aspas"', styles: { bold: true } },
+      { type: 'text', text: '\nMais detalhes', styles: {} },
+    ]),
+    block('ten', [], 'numberedListItem'),
+  ])
+  const numbers = () => Array.from(editor.prosemirrorView.dom.querySelectorAll('[data-index]'), node => node.dataset.index)
+  editor.setTextCursorPosition('briefing', 'start')
+  editor.transact(tr => {
+    const position = tr.selection.from + 'Briefing\nDetalhes\n'.length
+    tr.setSelection(TextSelection.create(tr.doc, position))
+  })
+  assert.deepEqual(numbers(), ['8', '9', '10'])
+
+  assert.equal(press('Tab'), true)
+  assert.deepEqual(ids(editor.document), ['eight', 'briefing', 'ten'])
+  const briefing = editor.getBlock('briefing')
+  const [quotes, existing] = briefing.children
+  assert.equal(text(briefing), 'Briefing\nDetalhes\nMais detalhes')
+  assert.equal(quotes.type, 'numberedListItem')
+  assert.deepEqual(quotes.content, [{ type: 'text', text: '"Aspas"', styles: { bold: true } }])
+  assert.equal(existing.id, 'existing')
+  assert.deepEqual(numbers(), ['8', '9', '1', '10'])
+  assert.equal(editor.getTextCursorPosition().block.id, quotes.id)
+  assert.equal(editor.prosemirrorState.selection.$head.parentOffset, 0)
+
+  assert.equal(editor.undo(), true)
+  assert.equal(text(editor.getBlock('briefing')), 'Briefing\nDetalhes\n"Aspas"\nMais detalhes')
+  assert.deepEqual(ids(editor.getBlock('briefing').children), ['existing'])
+  assert.equal(editor.redo(), true)
+  assert.deepEqual(ids(editor.getBlock('briefing').children), [quotes.id, 'existing'])
+})
+
+test('Tab after Shift+Enter indents an empty line and keeps the checked parent', t => {
+  const { editor, press } = setup(t, [
+    block('before', [], 'checkListItem'),
+    { ...block('check', [], 'checkListItem', 'Concluído'), props: { checked: true } },
+  ])
+  editor.setTextCursorPosition('check', 'end')
+  assert.equal(press('Enter', { shiftKey: true }), true)
+  assert.equal(text(editor.getBlock('check')), 'Concluído\n')
+
+  assert.equal(press('Tab'), true)
+  assert.deepEqual(ids(editor.document), ['before', 'check'])
+  const check = editor.getBlock('check')
+  const [child] = check.children
+  assert.equal(text(check), 'Concluído')
+  assert.equal(check.props.checked, true)
+  assert.equal(text(child), '')
+  assert.equal(child.type, 'checkListItem')
+  assert.equal(child.props.checked, false)
+  assert.equal(editor.getTextCursorPosition().block.id, child.id)
+})
+
+test('Tab still nests a standalone numbered item under its previous sibling', t => {
+  const { editor, press } = setup(t, [
+    block('first', [], 'numberedListItem'),
+    block('next', [], 'numberedListItem'),
+  ])
+  editor.setTextCursorPosition('next', 'start')
+  assert.equal(press('Tab'), true)
+  assert.deepEqual(ids(editor.document), ['first'])
+  assert.deepEqual(ids(editor.getBlock('first').children), ['next'])
+})
+
+for (const children of [[], [block('existing')]]) {
+  test(`Tab reveals a new child of a closed toggle ${children.length ? 'with existing children' : 'without children'}`, t => {
+    const id = `closed-toggle-${children.length}`
+    const { editor, press } = setup(t, [block(id, children, 'toggleListItem', 'Título\nDetalhe')])
+    const toggle = () => editor.prosemirrorView.dom.querySelector(`[data-id="${id}"] .bn-toggle-wrapper`)
+    editor.setTextCursorPosition(id, 'end')
+    assert.equal(toggle().dataset.showChildren, 'false')
+
+    assert.equal(press('Tab'), true)
+    const [child, ...remaining] = editor.getBlock(id).children
+    assert.equal(text(child), 'Detalhe')
+    assert.deepEqual(ids(remaining), ids(children))
+    assert.equal(toggle().dataset.showChildren, 'true')
+    assert.equal(editor.getTextCursorPosition().block.id, child.id)
+    assert.equal(editor.prosemirrorView.hasFocus(), true)
+  })
+}
+
 test('Shift+Tab retains a backwards selection across sibling blocks', t => {
   const { editor, press } = setup(t, [
     block('parent', [block('first'), block('target', [block('inner')]), block('sibling'), block('last')]),

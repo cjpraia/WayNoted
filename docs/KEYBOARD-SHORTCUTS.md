@@ -66,7 +66,7 @@ Global shortcuts must differ and include a modifier other than Shift. If another
 | Tab / ⇧Tab | Indent under the previous sibling / outdent one level |
 | Esc | Exit focus mode or dismiss menus/side preview |
 
-Indenting or outdenting a text block moves its children with it. Outdenting sibling text blocks leaves the unselected siblings under their original parent. Tables, code blocks, and focused controls retain their own shortcuts. Tab can navigate the formatting toolbar when it is open.
+Press Tab on a line inside a list item after an explicit line break to turn that line into a child item of the same list type. The original item keeps its place in the list. Indenting or outdenting a whole text block moves its children with it. Outdenting sibling text blocks leaves the unselected siblings under their original parent. Tables, code blocks, and focused controls retain their own shortcuts. Tab can navigate the formatting toolbar when it is open.
 
 ## Canvas
 

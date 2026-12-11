@@ -1,5 +1,5 @@
 import { SyntaxHighlightingExtension } from '@blocknote/core'
-import { PreserveSiblingsOnOutdent } from './blockIndent.ts'
+import { BlockIndentShortcuts } from './blockIndent.ts'
 import { PreserveListChildrenOnEnter } from './listEnter.ts'
 
 /** Shiki grammars and themes come from the installed package; nothing is fetched. */
@@ -28,5 +28,5 @@ export async function createLocalHighlighter() {
 }
 
 export function editorExtensions() {
-  return [PreserveSiblingsOnOutdent(), PreserveListChildrenOnEnter(), SyntaxHighlightingExtension({ createHighlighter: createLocalHighlighter })]
+  return [BlockIndentShortcuts(), PreserveListChildrenOnEnter(), SyntaxHighlightingExtension({ createHighlighter: createLocalHighlighter })]
 }
