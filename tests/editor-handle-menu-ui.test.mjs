@@ -21,8 +21,9 @@ const Menu = {
 }
 const translate = (_pt, en, vars) => en.replace(/\{(\w+)\}/g, (_, key) => String(vars?.[key] ?? ''))
 const Icon = () => null
+const editor = { document: [], getPrevBlock: () => undefined, getNextBlock: () => undefined, getParentBlock: () => undefined }
 globalThis.__columnCalls = []
-globalThis.__blockMenuMocks = { SideMenuExtension: {}, SideMenu: () => null, useComponentsContext: () => ({ Generic: { Menu } }), useExtensionState: () => block, useBlockNoteEditor: () => ({ document: [] }), enclosingColumnList: () => (globalThis.__inColumns ? { id: 'list' } : null), undoColumns: (_editor, id) => { globalThis.__columnCalls.push(['undo', id]); return true }, deleteColumns: (_editor, id) => { globalThis.__columnCalls.push(['delete', id]); return true }, absoluteTime: () => 'today at 11:56 PM', blockMenuText, blockMenuWordCount, blockMenuCharacterCount, SLASH_CATALOG, useI18n: () => ({ locale: 'en-US', t: translate }), BlockIcon: Icon, ChevronRight: Icon, MessageSquareText: Icon, PaintRoller: Icon, Repeat2: Icon, Sparkles: Icon }
+globalThis.__blockMenuMocks = { SideMenuExtension: {}, SideMenu: () => null, useComponentsContext: () => ({ Generic: { Menu } }), useExtensionState: () => block, useBlockNoteEditor: () => editor, enclosingColumnList: () => (globalThis.__inColumns ? { id: 'list' } : null), undoColumns: (_editor, id) => { globalThis.__columnCalls.push(['undo', id]); return true }, deleteColumns: (_editor, id) => { globalThis.__columnCalls.push(['delete', id]); return true }, absoluteTime: () => 'today at 11:56 PM', blockMenuText, blockMenuWordCount, blockMenuCharacterCount, SLASH_CATALOG, useI18n: () => ({ locale: 'en-US', t: translate }), BlockIcon: Icon, ChevronRight: Icon, MessageSquareText: Icon, PaintRoller: Icon, Repeat2: Icon, Sparkles: Icon }
 let source = await readFile(new URL('../src/components/page/BlockHandleMenu.tsx', import.meta.url), 'utf8')
 source = source.replace(/import\s+type\s+[^\n]+\n/g, '').replace(/import\s+(\{[\s\S]*?\})\s+from\s+'([^']+)'\s*\n/g, (match, bindings, module) => module === 'react' ? match : `const ${bindings.replace(/\btype\s+\w+\s*,?/g, '')} = globalThis.__blockMenuMocks\n`)
 const transformed = await transformWithOxc(source, 'BlockHandleMenu.tsx', { jsx: { runtime: 'automatic' } })
@@ -86,4 +87,23 @@ test('menu do bloco dentro de colunas oferece Desfazer colunas e Excluir colunas
     await act(async () => [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === 'Delete columns').click())
     assert.deepEqual(globalThis.__columnCalls, [['undo', 'target'], ['delete', 'target']])
   } finally { await act(async () => root.unmount()); globalThis.__inColumns = false }
+})
+
+test('menu com alvo explícito copia a imagem mesmo com outro bloco sob a alça', async () => {
+  const root = createRoot(document.getElementById('app'))
+  const copied = []
+  editor.getBlock = (id) => ({ id, type: 'image', props: { url: 'data:image/png;base64,test' }, children: [] })
+  const render = () => React.createElement(BlockHandleMenu, {
+    editable: true, targetBlockId: 'photo', onCommand: () => {}, onSuggest: () => {},
+    onCopyBlock: id => copied.push(['block', id]), onCopyImage: id => copied.push(['image', id]),
+  })
+  try {
+    await act(async () => root.render(render()))
+    for (const label of ['Copy block', 'Copy image']) {
+      const button = [...document.querySelectorAll('.pg-block-menu button')].find(item => item.textContent.trim() === label)
+      assert.ok(button, label)
+      await act(async () => button.click())
+    }
+    assert.deepEqual(copied, [['block', 'photo'], ['image', 'photo']])
+  } finally { await act(async () => root.unmount()); delete editor.getBlock }
 })

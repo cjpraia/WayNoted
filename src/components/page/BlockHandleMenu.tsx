@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { Menu } from '@mantine/core'
 import { SideMenuExtension } from '@blocknote/core/extensions'
-import { SideMenu, useBlockNoteEditor, useComponentsContext, useExtensionState } from '@blocknote/react'
+import { SideMenu, SideMenuController, useBlockNoteEditor, useComponentsContext, useExtensionState, usePortalElement } from '@blocknote/react'
 import { ChevronRight, MessageSquareText, PaintRoller, Repeat2, ScanText, Sparkles } from 'lucide-react'
 import { absoluteTime } from './util'
 import { blockMenuCharacterCount, blockMenuText, blockMenuWordCount } from './blockMenuStats'
@@ -11,6 +12,7 @@ import { extractTargetOf, type ExtractTarget } from '../../ocr/extractText.ts'
 import { ocrAvailable } from '../../search/attachments.ts'
 import { deleteColumns, undoColumns } from './columns/actions.ts'
 import { enclosingColumnList } from './columns/model.ts'
+import { acceptsChildren, applyDropPlacement, validDropPlacement, type DropPlacement, type TreeBlock } from './slashMenu/listNesting'
 
 // Só rótulos de teclas que têm tratador real (src/shortcuts.ts, id `block-menu`; tests/shortcuts.test.mts confere).
 export const BLOCK_MENU_SHORTCUTS: Record<string, string> = { duplicate: '⌘D', comment: '⌘⇧M' }
@@ -23,14 +25,16 @@ export interface BlockHandleMenuProps {
   onCommand: (command: SlashCommand, blockId: string) => void
   onSuggest: (blockId: string) => void
   onCopyBlock: (blockId: string) => void
+  onCopyImage?: (blockId: string) => void
   /** "Extrair texto" de imagem/PDF (B6a): abre a prévia editável. */
   onExtractText?: (target: ExtractTarget) => void
 }
 
-export function BlockHandleMenu({ editable, updatedBy, updatedAt, onCommand, onSuggest, onCopyBlock, onExtractText }: BlockHandleMenuProps) {
+export function BlockHandleMenu({ editable, updatedBy, updatedAt, onCommand, onSuggest, onCopyBlock, onCopyImage, onExtractText, targetBlockId }: BlockHandleMenuProps & { targetBlockId?: string }) {
   const Components = useComponentsContext()!
-  const block = useExtensionState(SideMenuExtension, { selector: (state) => state?.block })
+  const hovered = useExtensionState(SideMenuExtension, { selector: (state) => state?.block })
   const editor = useBlockNoteEditor()
+  const block = targetBlockId ? editor.getBlock(targetBlockId) : hovered
   const { locale, t } = useI18n()
   const [search, setSearch] = useState('')
   const [section, setSection] = useState<'main' | 'turn' | 'color'>('main')
@@ -62,24 +66,56 @@ export function BlockHandleMenu({ editable, updatedBy, updatedAt, onCommand, onS
   const showExtract = !!extract && (extract.kind === 'pdf' || ocrAvailable()) && (!normalized || [extractLabel, 'extract text', 'extrair texto', 'ocr'].some(value => value.toLocaleLowerCase(locale).includes(normalized)))
   const extractItem = showExtract ? <Components.Generic.Menu.Item className="pg-block-menu-item" key="extract-text" onClick={() => onExtractText!(extract!)}><span className="pg-block-menu-label"><ScanText size={16} />{extractLabel}</span></Components.Generic.Menu.Item> : null
   const copyLabel = t('Copiar bloco', 'Copy block')
+  const copyImageLabel = t('Copiar imagem', 'Copy image')
+  const copyImageItem = block?.type === 'image' && block.props.url && onCopyImage && (!normalized || copyImageLabel.toLocaleLowerCase(locale).includes(normalized)) && (
+    <Components.Generic.Menu.Item className="pg-block-menu-item" onClick={() => onCopyImage(block.id)}>
+      <span className="pg-block-menu-label"><BlockIcon name="image" size={16} />{copyImageLabel}</span>
+    </Components.Generic.Menu.Item>
+  )
+
+  const localMoveItems = editable && block && (() => {
+    const previous = editor.getPrevBlock(block.id)
+    const next = editor.getNextBlock(block.id)
+    const parent = editor.getParentBlock(block.id) as TreeBlock | undefined
+    const item = (label: string, kind: DropPlacement['kind'], targetId?: string) => {
+      if (!targetId || normalized && !label.toLocaleLowerCase(locale).includes(normalized)) return null
+      const placement = { kind, targetId }
+      if (!validDropPlacement(editor.document as TreeBlock[], [block.id], placement)) return null
+      return <Components.Generic.Menu.Item key={label} className="pg-block-menu-item" onClick={() => applyDropPlacement(editor as never, [block.id], placement)}>
+        <span className="pg-block-menu-label"><BlockIcon name="move-to" size={16} />{label}</span>
+      </Components.Generic.Menu.Item>
+    }
+    return [
+      item(t('Mover para cima', 'Move up'), 'before', previous?.id),
+      item(t('Mover para baixo', 'Move down'), 'after', next?.id),
+      item(t('Mover para dentro do bloco anterior', 'Nest inside previous block'), 'child-last', previous && acceptsChildren(previous) ? previous.id : undefined),
+      item(t('Mover para fora do bloco pai', 'Move out of parent block'), 'after', parent && parent.type !== 'column' ? parent.id : undefined),
+    ]
+  })()
   const copyBlockItem = block && (!normalized || copyLabel.toLocaleLowerCase(locale).includes(normalized)) && (
     <Components.Generic.Menu.Item className="pg-block-menu-item" onClick={() => onCopyBlock(block.id)}>
       <span className="pg-block-menu-label"><BlockIcon name="duplicate" size={16} />{copyLabel}</span>
     </Components.Generic.Menu.Item>
   )
   if (!block) return null
+  const typeCommand = SLASH_CATALOG.find(item => item.operation === `block:${block.type}` || item.operation === `native:${block.type}` || item.id === block.type)
+  const typeLabel = typeCommand
+    ? t(typeCommand.pt, typeCommand.en)
+    : block.type === 'heading' ? t('Título', 'Heading') : t('Bloco', 'Block')
   return <Components.Generic.Menu.Dropdown className="bn-menu-dropdown pg-block-menu">
     <input autoFocus className="pg-block-menu-search" aria-label={t('Pesquisar ações', 'Search actions')} placeholder={t('Pesquisar ações…', 'Search actions…')} value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (!['Escape', 'ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) event.stopPropagation() }} />
-    {!normalized && <><div className="pg-block-menu-type">{block.type === 'paragraph' ? t('Texto', 'Text') : block.type === 'heading' ? t('Título', 'Heading') : block.type}</div>
+    {!normalized && <><div className="pg-block-menu-type">{typeLabel}</div>
       {section !== 'main' && <button type="button" className="pg-block-menu-back" onClick={() => setSection('main')}>‹ {t('Voltar', 'Back')}</button>}
       {section === 'main' && <>
         <button type="button" className="pg-block-menu-row" disabled={!editable} onClick={() => setSection('turn')}><span className="pg-block-menu-label"><Repeat2 size={16} />{t('Transformar em', 'Turn into')}</span><ChevronRight size={16} /></button>
         <button type="button" className="pg-block-menu-row" disabled={!editable} onClick={() => setSection('color')}><span className="pg-block-menu-label"><PaintRoller size={16} />{t('Cor', 'Color')}</span><ChevronRight size={16} /></button>
         <hr />
         {copyBlockItem}
+        {copyImageItem}
         {showAction('copy-link', t('Copiar link do bloco', 'Copy link to block'), false)}
         {showAction('duplicate', t('Duplicar', 'Duplicate'))}
-        {showAction('move-to', t('Mover para', 'Move to'))}
+        {localMoveItems}
+        {showAction('move-to', t('Mover para outra página', 'Move to another page'))}
         {undoColumnsItem}
         {extractItem}
         <hr />
@@ -94,7 +130,7 @@ export function BlockHandleMenu({ editable, updatedBy, updatedAt, onCommand, onS
       </>}
     </>}
     {(normalized || section !== 'main') && <div className="pg-block-menu-results">{filtered.map((item) => <Components.Generic.Menu.Item key={item.id} className={`pg-block-menu-item${!editable ? ' is-disabled' : ''}`} onClick={() => { if (editable) onCommand(item, block.id) }}><span className="pg-block-menu-label"><BlockIcon name={item.id} size={16} />{locale === 'en-US' ? item.en : item.pt}</span>{normalized && <small>{item.category}</small>}</Components.Generic.Menu.Item>)}
-      {normalized && <>{copyBlockItem}{extractItem}{undoColumnsItem}{deleteColumnsItem}{['copy-link', 'duplicate', 'move-to', 'delete', 'comment', 'ask-ai'].map((id) => showAction(id, locale === 'en-US' ? action(id)?.en ?? '' : action(id)?.pt ?? '', id !== 'copy-link'))}{['suggest', 'skills'].filter((id) => (id === 'suggest' ? t('Sugerir edições', 'Suggest edits') : t('Habilidades', 'Skills')).toLocaleLowerCase(locale).includes(normalized)).map((id) => id === 'suggest' ? <Components.Generic.Menu.Item key={id} className={`pg-block-menu-item${!editable || !text ? ' is-disabled' : ''}`} onClick={() => { if (editable && text) onSuggest(block.id) }}>{t('Sugerir edições', 'Suggest edits')}</Components.Generic.Menu.Item> : <button key={id} type="button" className="pg-block-menu-row" disabled>{t('Habilidades (indisponível offline)', 'Skills (unavailable offline)')}</button>)}</>}
+      {normalized && <>{copyBlockItem}{copyImageItem}{localMoveItems}{extractItem}{undoColumnsItem}{deleteColumnsItem}{['copy-link', 'duplicate', 'move-to', 'delete', 'comment', 'ask-ai'].map((id) => showAction(id, locale === 'en-US' ? action(id)?.en ?? '' : action(id)?.pt ?? '', id !== 'copy-link'))}{['suggest', 'skills'].filter((id) => (id === 'suggest' ? t('Sugerir edições', 'Suggest edits') : t('Habilidades', 'Skills')).toLocaleLowerCase(locale).includes(normalized)).map((id) => id === 'suggest' ? <Components.Generic.Menu.Item key={id} className={`pg-block-menu-item${!editable || !text ? ' is-disabled' : ''}`} onClick={() => { if (editable && text) onSuggest(block.id) }}>{t('Sugerir edições', 'Suggest edits')}</Components.Generic.Menu.Item> : <button key={id} type="button" className="pg-block-menu-row" disabled>{t('Habilidades (indisponível offline)', 'Skills (unavailable offline)')}</button>)}</>}
       {!filtered.length && !normalized && <div className="pg-block-menu-empty">{t('Nenhum comando', 'No commands')}</div>}
     </div>}
     <footer className="pg-block-menu-footer">
@@ -105,6 +141,44 @@ export function BlockHandleMenu({ editable, updatedBy, updatedAt, onCommand, onS
   </Components.Generic.Menu.Dropdown>
 }
 
-export function EditorSideMenu(props: BlockHandleMenuProps) {
-  return <SideMenu dragHandleMenu={() => <BlockHandleMenu {...props} />} />
+const BlockMenuActions = createContext<BlockHandleMenuProps | null>(null)
+
+function EditorSideMenu() {
+  const props = useContext(BlockMenuActions)
+  return props && <SideMenu dragHandleMenu={EditorDragMenu} />
+}
+
+function EditorDragMenu() {
+  const props = useContext(BlockMenuActions)
+  return props && <BlockHandleMenu {...props} />
+}
+
+export interface BlockMenuTarget { id: string; x: number; y: number }
+
+function BlockContextMenu({ target, onClose }: { target: BlockMenuTarget; onClose: () => void }) {
+  const props = useContext(BlockMenuActions)
+  const portalElement = usePortalElement()
+  if (!props) return null
+  return (
+    <Menu opened onClose={onClose} position="bottom-start" floatingStrategy="fixed" zIndex={35} returnFocus={false}
+      withinPortal={!!portalElement} portalProps={portalElement ? { target: portalElement } : undefined}
+      middlewares={{ flip: true, shift: { padding: 8 }, size: true }}>
+      <Menu.Target>
+        <span aria-hidden="true" className="pg-block-menu-anchor" style={{ left: target.x, top: target.y }} />
+      </Menu.Target>
+      <BlockHandleMenu {...props} targetBlockId={target.id} />
+    </Menu>
+  )
+}
+
+export function EditorBlockMenus({ target, onClose, ...actions }: BlockHandleMenuProps & {
+  target: BlockMenuTarget | null
+  onClose: () => void
+}) {
+  return (
+    <BlockMenuActions.Provider value={actions}>
+      <SideMenuController sideMenu={EditorSideMenu} />
+      {target && <BlockContextMenu key={target.id} target={target} onClose={onClose} />}
+    </BlockMenuActions.Provider>
+  )
 }

@@ -8,7 +8,7 @@ type ClipboardFormats = { internal: string; html: string; text: string; limited:
 
 const portableBlocks = new Set([
   'paragraph', 'heading', 'quote', 'bulletListItem', 'numberedListItem', 'checkListItem',
-  'toggleListItem', 'table', 'divider', 'codeBlock', 'callout', 'columnList', 'column', 'equation',
+  'toggleListItem', 'table', 'divider', 'codeBlock', 'callout', 'columnList', 'column', 'equation', 'image', 'video', 'audio', 'file',
 ])
 
 function inlineText(value: unknown): string {
@@ -53,6 +53,9 @@ export function blockClipboardFormats(editor: Pick<PageEditorType, 'blocksToFull
       for (const row of result.content.rows) lines.push(row.cells.map(cell => tsvCell(inlineText(cell))).join('\t'))
     } else if (result.type === 'equation') {
       lines.push(result.props.latex)
+    } else if (result.type === 'image' || result.type === 'video' || result.type === 'audio' || result.type === 'file') {
+      const label = result.props.caption || result.props.name || (/^https?:/i.test(result.props.url) ? result.props.url : '')
+      if (label) lines.push('  '.repeat(depth) + label)
     } else if (result.type === 'divider') {
       lines.push('---')
     } else {
@@ -106,4 +109,25 @@ export async function writeBlockClipboard(formats: ClipboardFormats): Promise<bo
     'text/plain': new Blob([formats.text], { type: 'text/plain' }),
   })])
   return false
+}
+
+/** Copies the image pixels for apps that expect a bitmap instead of a block. */
+export function writeImageClipboard(url: string): Promise<void> {
+  const png = async () => {
+    const response = await fetch(url)
+    if (!response.ok) throw new Error('Image unavailable')
+    const blob = await response.blob()
+    if (blob.type === 'image/png') return blob
+    const image = await createImageBitmap(blob)
+    try {
+      const canvas = new OffscreenCanvas(image.width, image.height)
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('Image conversion unavailable')
+      context.drawImage(image, 0, 0)
+      return await canvas.convertToBlob({ type: 'image/png' })
+    } finally {
+      image.close()
+    }
+  }
+  return navigator.clipboard.write([new ClipboardItem({ 'image/png': png() })])
 }

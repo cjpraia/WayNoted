@@ -278,6 +278,25 @@ test('Copy block preserves children and degrades unsupported types to readable t
   } finally { done(); target.done() }
 })
 
+test('Copy block preserves a local image and its caption inside a toggle', () => {
+  const url = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aHVQAAAAASUVORK5CYII='
+  const { editor, done } = setup([{ id: 'toggle', type: 'toggleListItem', content: 'Photos', children: [
+    { id: 'image', type: 'image', props: { url, name: 'test.png', caption: 'Photo', previewWidth: 150 } },
+  ] }])
+  const target = setup()
+  try {
+    const formats = blockClipboardFormats(editor, editor.document[0], 'Unavailable')
+    assert.equal(formats.limited, false)
+    assert.match(formats.html, /<img[^>]+src="data:image\/png/)
+    assert.equal(formats.text, 'Photos\n  Photo')
+    paste(target.editor, { [BLOCKNOTE_CLIPBOARD]: formats.internal, 'text/html': formats.html, 'text/plain': formats.text })
+    const image = target.editor.document[0].children[0]
+    assert.equal(image.type, 'image')
+    assert.notEqual(image.id, 'image')
+    assert.deepEqual(image.props, editor.document[0].children[0].props)
+  } finally { done(); target.done() }
+})
+
 test('Copy block writes the internal, HTML and text fallback clipboard representations', async () => {
   const formats = { internal: '<div>internal</div>', html: '<p>external</p>', text: 'external', limited: false }
   const data = new Map()

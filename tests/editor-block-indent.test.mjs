@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 
 const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost', pretendToBeVisual: true })
-for (const key of ['window', 'document', 'Node', 'Text', 'Element', 'HTMLElement', 'HTMLDivElement', 'MutationObserver', 'DOMRect', 'Range', 'ShadowRoot', 'navigator']) {
+Object.defineProperty(dom.window.navigator, 'platform', { value: 'MacIntel' })
+for (const key of ['window', 'document', 'Node', 'Text', 'Element', 'HTMLElement', 'HTMLDivElement', 'MutationObserver', 'MutationRecord', 'DOMRect', 'Range', 'ShadowRoot', 'navigator']) {
   Object.defineProperty(globalThis, key, { configurable: true, value: key === 'window' ? dom.window : dom.window[key] })
 }
 globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window)
@@ -104,6 +105,108 @@ test('Enter still splits a formatted checklist item without moving its existing 
   assert.equal(sibling.content[0].styles.bold, true)
   assert.deepEqual(ids(original.children), ['child'])
   assert.equal(editor.getTextCursorPosition().block.id, sibling.id)
+})
+
+for (const open of [false, true]) {
+  test(`Enter after Notificação continues the toggle list with its children ${open ? 'open' : 'closed'}`, t => {
+    const { editor, press } = setup(t, [
+      block('parent', [block('notification', [block('detail')], 'toggleListItem', 'Notificação'), block('next')]),
+    ])
+    const toggle = editor.prosemirrorView.dom.querySelector('[data-id="notification"] .bn-toggle-wrapper')
+    if (open) toggle.querySelector('.bn-toggle-button').click()
+    editor.setTextCursorPosition('notification', 'end')
+    assert.equal(press('Enter'), true)
+
+    const [notification, sibling, next] = editor.getBlock('parent').children
+    assert.equal(notification.id, 'notification')
+    assert.deepEqual(ids(notification.children), ['detail'])
+    assert.equal(next.id, 'next')
+    assert.equal(toggle.dataset.showChildren, String(open))
+    assert.equal(sibling.type, 'toggleListItem')
+    assert.deepEqual(sibling.children, [])
+    assert.equal(editor.getTextCursorPosition().block.id, sibling.id)
+    assert.equal(editor.prosemirrorState.selection.$head.parentOffset, 0)
+    assert.equal(editor.prosemirrorView.hasFocus(), true)
+    assert.equal(editor.undo(), true)
+    assert.deepEqual(ids(editor.getBlock('parent').children), ['notification', 'next'])
+    assert.equal(editor.redo(), true)
+    assert.deepEqual(ids(editor.getBlock('parent').children), ['notification', sibling.id, 'next'])
+    assert.equal(press('Enter'), true)
+    assert.equal(editor.getBlock(sibling.id).type, 'paragraph')
+  })
+}
+
+for (const type of ['toggleListItem', 'bulletListItem', 'numberedListItem', 'checkListItem']) {
+  test(`Enter replaces an inline selection and continues the ${type}`, t => {
+    const { editor, press } = setup(t, [
+      { ...block('original', [], type, 'ABCD'), props: type === 'checkListItem' ? { checked: true } : {} },
+    ])
+    editor.setTextCursorPosition('original', 'start')
+    editor.transact(tr => { tr.setSelection(TextSelection.create(tr.doc, tr.selection.from + 3, tr.selection.from + 1)) })
+    assert.equal(press('Enter'), true)
+    const [original, sibling] = editor.document
+    assert.equal(original.type, type)
+    assert.equal(sibling.type, type)
+    assert.equal(text(original), 'A')
+    assert.equal(text(sibling), 'D')
+    if (type === 'checkListItem') {
+      assert.equal(original.props.checked, true)
+      assert.equal(sibling.props.checked, false)
+    }
+    assert.equal(editor.getTextCursorPosition().block.id, sibling.id)
+    assert.equal(press('Enter', { shiftKey: true }), true)
+    assert.equal(editor.document.length, 2)
+    assert.equal(text(editor.getBlock(sibling.id)), '\nD')
+  })
+}
+
+test('Enter at the start of a list item keeps its identity and original content together', t => {
+  const { editor, press } = setup(t, [block('original', [], 'bulletListItem', 'Texto')])
+  editor.setTextCursorPosition('original', 'start')
+  assert.equal(press('Enter'), true)
+  const [blank, original] = editor.document
+  assert.equal(blank.type, 'bulletListItem')
+  assert.equal(text(blank), '')
+  assert.equal(original.id, 'original')
+  assert.equal(text(original), 'Texto')
+  assert.equal(editor.getTextCursorPosition().block.id, 'original')
+})
+
+test('the four list conversion shortcuts keep the current text and work with Enter', t => {
+  const shortcuts = [
+    ['^', 54, 'toggleListItem'],
+    ['&', 55, 'numberedListItem'],
+    ['*', 56, 'bulletListItem'],
+    ['(', 57, 'checkListItem'],
+  ]
+  for (const [key, keyCode, type] of shortcuts) {
+    const { editor, press } = setup(t, [block('original', [], 'paragraph', 'Lista')])
+    editor.setTextCursorPosition('original', 'end')
+    assert.equal(press(key, { keyCode, metaKey: true, shiftKey: true }), true)
+    assert.equal(editor.getBlock('original').type, type)
+    assert.equal(text(editor.getBlock('original')), 'Lista')
+    assert.equal(press('Enter'), true)
+    const sibling = editor.getTextCursorPosition().block
+    assert.equal(sibling.type, type)
+    assert.equal(press('Enter'), true)
+    assert.equal(editor.getBlock(sibling.id).type, 'paragraph')
+  }
+})
+
+test('Enter at the end of a heading, quote or paragraph starts a paragraph', t => {
+  const fixtures = [
+    block('paragraph'),
+    block('quote', [], 'quote'),
+    block('heading', [], 'heading'),
+    { ...block('toggle-heading', [], 'heading'), props: { level: 2, isToggleable: true } },
+  ]
+  for (const fixture of fixtures) {
+    const { editor, press } = setup(t, [fixture])
+    editor.setTextCursorPosition(fixture.id, 'end')
+    assert.equal(press('Enter'), true)
+    assert.equal(editor.getBlock(fixture.id).type, fixture.type)
+    assert.equal(editor.getTextCursorPosition().block.type, 'paragraph')
+  }
 })
 
 test('code and table keyboard shortcuts match the editor without the new outdent extension', t => {

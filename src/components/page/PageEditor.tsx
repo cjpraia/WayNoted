@@ -7,7 +7,6 @@ import { en, pt } from '@blocknote/core/locales'
 import {
   FormattingToolbarController,
   SuggestionMenuController,
-  SideMenuController,
   useCreateBlockNote,
   type DefaultReactSuggestionItem,
 } from '@blocknote/react'
@@ -16,7 +15,7 @@ import '@blocknote/mantine/style.css'
 import { CalendarDays, ChevronDown, ChevronUp, Link2, X } from 'lucide-react'
 import { actions, api, selectors, useStore } from '../../store'
 import { copyText } from '../../clipboard'
-import { BLOCKNOTE_CLIPBOARD, blockClipboardFormats, writeBlockClipboard } from './blockClipboard'
+import { BLOCKNOTE_CLIPBOARD, blockClipboardFormats, writeBlockClipboard, writeImageClipboard } from './blockClipboard'
 import { schema, type PageEditorType } from './schema'
 import { dailyNoteLink, editorLinks, localPageLink } from './links'
 import { mentionFromText } from '../../nlp/mention'
@@ -38,7 +37,7 @@ import { LocalAIModal } from '../modals/LocalAIModal'
 import { importPageFile } from './exportMarkdown'
 import { currentViewKey } from '../../navigation/ViewStateKeeper'
 import { getViewState, setSelectionProvider } from '../../navigation/viewState'
-import { EditorSideMenu } from './BlockHandleMenu'
+import { EditorBlockMenus, type BlockMenuTarget } from './BlockHandleMenu'
 import { BundleFormattingToolbar } from './FormattingToolbar'
 import { PasteUrlMenu } from './PasteUrlMenu'
 import { effectiveEmbedMode } from './videoEmbed'
@@ -222,6 +221,19 @@ export function PageEditor({ pageId, initial, theme, editable, onReady }: Props)
     }
     walk(editor.document as never)
     setMatchIndex(0)
+  }
+
+  const [blockMenuTarget, setBlockMenuTarget] = useState<BlockMenuTarget | null>(null)
+  const copyImage = async (blockId: string) => {
+    const block = editor.getBlock(blockId)
+    if (block?.type !== 'image' || !block.props.url) return
+    try {
+      await writeImageClipboard(block.props.url)
+      setBlockAction(t('Imagem copiada.', 'Image copied.'))
+    } catch {
+      // Preserve the image as a block when the renderer cannot read its pixels.
+      await copyBlock(blockId)
+    }
   }
 
   const copyBlock = async (blockId: string) => {
@@ -541,7 +553,22 @@ export function PageEditor({ pageId, initial, theme, editable, onReady }: Props)
 
   return (
     <>
-    <div onClickCapture={onLinkClick} onKeyDownCapture={(event) => {
+    <div onClickCapture={onLinkClick} onContextMenu={(event) => {
+      const target = event.target
+      if (event.defaultPrevented || !(target instanceof Element) || target.closest('input, textarea, select, .pg-block-menu')) return
+      if (target.closest('.bn-editor') !== editor.domElement) return
+      const block = target.closest('[data-node-type="blockContainer"][data-id], [data-node-type="columnList"][data-id]')
+      const id = block?.getAttribute('data-id')
+      if (!id || !editor.getBlock(id)) return
+      event.preventDefault()
+      event.stopPropagation()
+      setBlockMenuTarget({ id, x: event.clientX, y: event.clientY })
+    }} onKeyDownCapture={(event) => {
+      if (event.target instanceof Element && event.target.closest('.pg-block-menu')) {
+        // Mantine closes the menu on Escape. Keep the enclosing page peek open.
+        if (event.key === 'Escape') event.preventDefault()
+        return
+      }
       if (editable) smartPaste.onKeyDownCapture(event, editor as unknown as SmartPasteEditor)
       if (editable && handleQueryShortcut(event, editor)) return
       if (editable && (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'm') {
@@ -606,7 +633,23 @@ export function PageEditor({ pageId, initial, theme, editable, onReady }: Props)
       formattingToolbar={false}
     >
       <FormattingToolbarController formattingToolbar={formattingToolbar} />
-      <SideMenuController sideMenu={() => <EditorSideMenu editable={editable} onCopyBlock={(blockId) => void copyBlock(blockId)} updatedBy={lastPage.current?.updatedBy} updatedAt={lastPage.current?.updatedAt} onCommand={(item, blockId) => { if (editable || item.operation === 'action:copy-link') { recordSlashUse(item.id); void executeSlashCommand(item, slashContext('', blockId)) } }} onSuggest={(blockId) => { if (editable) commentSelection(blockId, true) }} onExtractText={setExtractTarget} />} />
+      <EditorBlockMenus
+        editable={editable}
+        target={blockMenuTarget}
+        onClose={() => setBlockMenuTarget(null)}
+        updatedBy={lastPage.current?.updatedBy}
+        updatedAt={lastPage.current?.updatedAt}
+        onCopyBlock={(blockId) => void copyBlock(blockId)}
+        onCopyImage={(blockId) => void copyImage(blockId)}
+        onCommand={(item, blockId) => {
+          if (editable || item.operation === 'action:copy-link') {
+            recordSlashUse(item.id)
+            void executeSlashCommand(item, slashContext('', blockId))
+          }
+        }}
+        onSuggest={(blockId) => { if (editable) commentSelection(blockId, true) }}
+        onExtractText={setExtractTarget}
+      />
       <SuggestionMenuController triggerCharacter="/" getItems={getItems} suggestionMenuComponent={LocalSlashMenu} />
       <SuggestionMenuController triggerCharacter="@" getItems={getMentions} />
     </BlockNoteView>

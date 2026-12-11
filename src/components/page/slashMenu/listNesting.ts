@@ -1,7 +1,7 @@
 // Arrastar e soltar blocos dentro de contêineres (toggle, título recolhível,
 // listas, citação, callout) e entre blocos, com a mesma regra para a linha azul
 // (drop cursor) e para o drop. Soltar na borda esquerda/direita cria colunas (src/components/page/columns).
-import { createExtension, fragmentToBlocks, getNodeById, type DropCursorHooks } from '@blocknote/core'
+import { createExtension, fragmentToBlocks, getNodeById, type DropCursorHooks, type ExtensionOptions } from '@blocknote/core'
 import { applyColumnDrop, columnDropCursor } from '../columns/actions.ts'
 import { planColumnDrop } from '../columns/model.ts'
 import { Plugin } from 'prosemirror-state'
@@ -84,15 +84,17 @@ export interface DropRow {
   blockLeft: number; blockRight: number
   childrenVisible: boolean
   open: boolean
+  /** Contêineres à esquerda da linha, do mais próximo ao mais externo. */
+  ancestors?: { id: string; left: number }[]
 }
 
-/** Escolhe a linha mais específica sob o ponteiro (placeholder > linha que contém x > mais próxima). */
+/** Escolhe o bloco mais próximo na horizontal, com prioridade para o placeholder dentro do bloco. */
 export function pickDropRow(rows: readonly DropRow[], x: number, y: number): DropRow | null {
   const containing = rows.filter((row) => y >= row.top && y <= row.bottom)
   const pool = containing.length ? containing : rows.filter((row) => Math.min(Math.abs(y - row.top), Math.abs(y - row.bottom)) <= 10)
   if (!pool.length) return null
-  const distanceX = (row: DropRow) => x < row.left ? row.left - x : x > row.right ? x - row.right : 0
-  return [...pool].sort((a, b) => Number(b.placeholder) - Number(a.placeholder) || distanceX(a) - distanceX(b) || (a.bottom - a.top) - (b.bottom - b.top))[0]
+  const distanceX = (row: DropRow) => Math.max(row.blockLeft - x, x - row.blockRight, 0)
+  return [...pool].sort((a, b) => distanceX(a) - distanceX(b) || Number(b.placeholder) - Number(a.placeholder) || (a.bottom - a.top) - (b.bottom - b.top))[0]
 }
 
 export type DropDecision =
@@ -114,7 +116,12 @@ export function decideDrop(document: readonly TreeBlock[], sourceIds: readonly s
   if (!target) return { action: 'default' }
   let placement: DropPlacement
   if (row.placeholder) placement = { kind: 'child', targetId: row.id }
-  else {
+  else if (x < row.blockLeft - 4 && row.ancestors?.length) {
+    // A calha à esquerda de um filho permite soltar depois do contêiner visível,
+    // inclusive quando ele é o último bloco da página.
+    const ancestor = row.ancestors.find((parent) => x >= parent.left - 4) ?? row.ancestors.at(-1)!
+    placement = { kind: 'after', targetId: ancestor.id }
+  } else {
     const edge = !synthetic && x >= row.blockLeft && x < row.blockLeft + COLUMN_EDGE ? 'left' : x >= row.blockRight - (row.blockRight - row.blockLeft) * 0.1 ? 'right' : null
     if (edge) return planColumnDrop(document, sourceIds, row.id, edge) ? { action: 'columns', edge, x: edge === 'left' ? row.blockLeft : x, targetId: row.id } : { action: 'reject' }
     const lower = y >= (row.top + row.bottom) / 2
@@ -141,6 +148,11 @@ export function domDropRows(view: EditorView, x: number, y: number): DropRow[] {
         if (!rowElement || found.has(rowElement) || rowElement.closest('.bn-editor') !== root) continue
         const row = rowFromElement(rowElement)
         if (row) found.set(rowElement, row)
+        const placeholder = rowElement.querySelector('.bn-toggle-add-block-button')
+        if (placeholder && !found.has(placeholder)) {
+          const placeholderRow = rowFromElement(placeholder)
+          if (placeholderRow) found.set(placeholder, placeholderRow)
+        }
       }
     }
     if ([...found.values()].some((row) => probeY === y && y >= row.top && y <= row.bottom)) break
@@ -159,17 +171,27 @@ function rowFromElement(element: Element): DropRow | null {
   const column = outer.parentElement?.classList.contains('bn-block-column') ? outer.parentElement : null
   const frame = (column ?? outer).getBoundingClientRect()
   const group = block.querySelector(':scope > .bn-block-group')
+  const ancestors: NonNullable<DropRow['ancestors']> = []
+  for (let parentGroup = outer.parentElement; parentGroup?.classList.contains('bn-block-group');) {
+    const parent = parentGroup.parentElement
+    const parentOuter = parent?.closest('.bn-block-outer')
+    if (!parent?.classList.contains('bn-block') || !parent.dataset.id || !parentOuter) break
+    ancestors.push({ id: parent.dataset.id, left: parentOuter.getBoundingClientRect().left })
+    parentGroup = parentOuter.parentElement
+  }
   return {
     id: block.dataset.id, placeholder,
     top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right,
     blockLeft: frame.left, blockRight: frame.right,
     childrenVisible: !!group && group.getBoundingClientRect().height > 0,
     open: element.querySelector('.bn-toggle-wrapper')?.getAttribute('data-show-children') === 'true',
+    ancestors,
   }
 }
 
 type DropEditor = {
   document: TreeBlock[]
+  domElement?: HTMLElement
   getBlock(id: string): TreeBlock | undefined
   transact<T>(fn: () => T): T
   removeBlocks(ids: string[]): unknown
@@ -193,7 +215,13 @@ export function applyDropPlacement(editor: DropEditor, sourceIds: readonly strin
     })
   } catch {
     // O schema recusou o destino: nada foi aplicado (a transação só é enviada no fim).
-    return true
+    return false
+  }
+  if (placement.kind === 'child' || placement.kind === 'child-last') {
+    const root = editor.domElement
+    const target = Array.from(root?.querySelectorAll<HTMLElement>('.bn-block[data-id]') ?? [])
+      .find((block) => block.dataset.id === placement.targetId && block.closest('.bn-editor') === root)
+    closedToggleInBlock(target)?.querySelector<HTMLButtonElement>('.bn-toggle-button')?.click()
   }
   return true
 }
@@ -209,7 +237,20 @@ export function dropCursorPos(view: EditorView, placement: DropPlacement): numbe
   if (!content) return null
   const group = node.childCount > 1 ? node.child(1) : null
   if (!group) return posBeforeNode + 1 + content.nodeSize
+  if (isClosedToggle(view, posBeforeNode)) return posBeforeNode + node.nodeSize
   return placement.kind === 'child' ? posBeforeNode + 1 + content.nodeSize + 1 : posBeforeNode + node.nodeSize - 2
+}
+
+function isClosedToggle(view: EditorView, pos: number): boolean {
+  const node = view.nodeDOM(pos)
+  if (!(node instanceof HTMLElement)) return false
+  const block = node.classList.contains('bn-block') ? node : node.querySelector(':scope > .bn-block')
+  return !!closedToggleInBlock(block)
+}
+
+function closedToggleInBlock(block: Element | null | undefined): Element | null | undefined {
+  const content = block?.querySelector(':scope > .bn-block-content, :scope > .react-renderer > .bn-block-content')
+  return content?.querySelector('.bn-toggle-wrapper[data-show-children="false"]')
 }
 
 export type Geometry = (view: EditorView, x: number, y: number) => DropRow[]
@@ -225,10 +266,8 @@ function draggedIds(slice: Slice | null | undefined): string[] {
 }
 
 const geometries = new WeakMap<object, Geometry>()
-const markChildCursor = (on: boolean) => {
-  if (typeof document === 'undefined') return
-  if (on) document.documentElement.setAttribute('data-pg-drop-child', '')
-  else document.documentElement.removeAttribute('data-pg-drop-child')
+const markChildCursor = (view: EditorView, on: boolean) => {
+  view.dom.ownerDocument.documentElement.toggleAttribute('data-pg-drop-child', on)
 }
 
 function decideForEvent(editor: { document: TreeBlock[] }, view: EditorView, event: { clientX: number; clientY: number }, slice: Slice | null | undefined): DropDecision {
@@ -246,13 +285,14 @@ export const blockDropCursor: { hooks: DropCursorHooks } = {
     computeDropPosition: (context) => {
       const { view, event } = context
       const decision = decideForEvent(context.editor as never, view, event, view.dragging?.slice)
-      markChildCursor(false)
+      markChildCursor(view, false)
       if (decision.action === 'reject') return null
       if (decision.action === 'move') {
         const pos = dropCursorPos(view, decision.placement)
         if (pos === null) return context.defaultPosition
         const target = getNodeById(decision.placement.targetId, view.state.doc)
-        markChildCursor(decision.placement.kind === 'child' && (target?.node.childCount ?? 0) < 2)
+        markChildCursor(view, decision.placement.kind === 'child' && !!target &&
+          (target.node.childCount < 2 || isClosedToggle(view, target.posBeforeNode)))
         return { pos, orientation: 'block-horizontal' }
       }
       if (decision.action === 'columns') {
@@ -263,16 +303,52 @@ export const blockDropCursor: { hooks: DropCursorHooks } = {
   },
 }
 
-export const BlockDropExtension = createExtension(({ editor, options }: { editor: object; options?: { geometry?: Geometry } }) => {
-  if (options?.geometry) geometries.set(editor as object, options.geometry)
+export const BlockDropExtension = createExtension(({ editor, options }: ExtensionOptions<{ geometry?: Geometry } | undefined>) => {
+  if (options?.geometry) geometries.set(editor, options.geometry)
+
+  const dropBlocks = (view: EditorView, event: DragEvent, slice: Slice | undefined) => {
+    const decision = decideForEvent(editor as never, view, event, slice)
+    if (decision.action === 'default') return false
+    if (decision.action === 'columns') applyColumnDrop(editor as never, draggedIds(slice), decision.targetId, decision.edge)
+    if (decision.action === 'move') applyDropPlacement(editor as never, draggedIds(slice), decision.placement)
+    return true
+  }
   return {
     key: 'blockDrop',
     prosemirrorPlugins: [new Plugin({
-      view: () => {
-        const clear = () => markChildCursor(false)
-        document.addEventListener('dragend', clear, true)
-        document.addEventListener('drop', clear, true)
-        return { destroy() { document.removeEventListener('dragend', clear, true); document.removeEventListener('drop', clear, true); clear() } }
+      view: (view) => {
+        const root = view.root
+        let isLocalHandleDrag = false
+        const start = (event: Event) => {
+          isLocalHandleDrag = event.target instanceof Element && editor.isWithinEditor(event.target) &&
+            Array.from((event as DragEvent).dataTransfer?.types ?? []).includes('blocknote/html') &&
+            event.target.closest('.bn-container') === view.dom.closest('.bn-container')
+        }
+        const clear = () => {
+          isLocalHandleDrag = false
+          markChildCursor(view, false)
+        }
+        const drop = (event: DragEvent) => {
+          markChildCursor(view, false)
+          // ProseMirror pode abortar em posAtCoords ou apagar IDs em transformPasted.
+          // Resolva a alça do próprio editor com o slice original, antes dessas etapas.
+          if (!isLocalHandleDrag || !editor.isEditable || event.defaultPrevented ||
+              !(event.target instanceof Element) || event.target.closest('.bn-editor') !== view.dom ||
+              !dropBlocks(view, event, view.dragging?.slice)) return
+          event.preventDefault()
+          event.stopPropagation()
+          view.dragging = null
+          isLocalHandleDrag = false
+        }
+        root.addEventListener('dragstart', start)
+        root.addEventListener('dragend', clear, true)
+        view.dom.addEventListener('drop', drop, true)
+        return { destroy() {
+          root.removeEventListener('dragstart', start)
+          root.removeEventListener('dragend', clear, true)
+          view.dom.removeEventListener('drop', drop, true)
+          clear()
+        } }
       },
       props: {
         handleDrop(view, event, slice, moved) {
@@ -284,11 +360,7 @@ export const BlockDropExtension = createExtension(({ editor, options }: { editor
           // Fora da área dos blocos o BlockNote reenvia um drop sintético (com
           // x ajustado); o original chega depois, já tratado.
           if (event.defaultPrevented && !(event as { synthetic?: boolean }).synthetic) return true
-          const decision = decideForEvent(editor as never, view, event, slice)
-          if (decision.action === 'reject') return true
-          if (decision.action === 'columns') return applyColumnDrop(editor as never, draggedIds(slice), decision.targetId, decision.edge)
-          if (decision.action !== 'move') return false
-          return applyDropPlacement(editor as never, draggedIds(slice), decision.placement)
+          return dropBlocks(view, event, slice)
         },
       },
     })],

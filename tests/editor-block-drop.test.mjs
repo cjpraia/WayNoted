@@ -21,6 +21,7 @@ globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} 
 dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
 
 const drop = await import('../src/components/page/slashMenu/listNesting.ts')
+const { BlockNoteEditor, SideMenuExtension } = await import('@blocknote/core')
 const { copiedPageBlocks } = await import('../src/components/page/pastedPageBlocks.ts')
 const { ownedPageBlockChanges } = await import('../electron/page-block-ownership.mjs')
 
@@ -47,6 +48,11 @@ test('regra de destino: placeholder do toggle, calha, metades, recuo, colunas e 
   assert.equal(kind(drop.decideDrop(doc, ['SRC'], row('T0', { open: true }), -30, 10)), 'before:T0')
   // Bloco com filhos visíveis: metade inferior vira primeiro filho.
   assert.equal(kind(drop.decideDrop(doc, ['SRC'], row('T1', { childrenVisible: true }), 100, 30)), 'child:T1')
+  // Toggle fechado com filhos: o recuo entra, a calha externa reordena.
+  assert.equal(kind(drop.decideDrop(doc, ['SRC'], row('T1'), 100, 30)), 'child:T1')
+  assert.equal(kind(drop.decideDrop(doc, ['SRC'], row('T1'), -30, 30)), 'after:T1')
+  const child = row('T1c', { blockLeft: 24, ancestors: [{ id: 'T1', left: 0 }] })
+  assert.equal(kind(drop.decideDrop(doc, ['T1c'], child, 8, 30)), 'after:T1')
   // Callout/citação/título recolhível: dentro só com recuo; na calha, depois.
   for (const id of ['CL', 'Q', 'H']) {
     assert.equal(kind(drop.decideDrop(doc, ['SRC'], row(id), 24 + drop.DROP_INDENT + 5, 30)), `child:${id}`)
@@ -66,6 +72,74 @@ test('regra de destino: placeholder do toggle, calha, metades, recuo, colunas e 
   const picked = drop.pickDropRow([row('T0', { top: 0, bottom: 60 }), row('T0', { placeholder: true, top: 34, bottom: 58 })], -30, 40)
   assert.equal(picked.placeholder, true)
   assert.equal(drop.pickDropRow([row('a', { top: 0, bottom: 20 }), row('b', { top: 100, bottom: 120 })], 0, 60), null)
+})
+
+test('arrastar a alça da imagem solta no toggle fechado mesmo sem posição de texto e tira pela calha', t => {
+  const editor = BlockNoteEditor.create({
+    initialContent: [
+      { id: 'image', type: 'image', props: { url: '/image.png' } },
+      { id: 'toggle', type: 'toggleListItem', content: 'Alternância', children: [P('child', 'Filho')] },
+    ],
+    extensions: [drop.BlockDropExtension()],
+  })
+  const host = document.createElement('div')
+  host.className = 'bn-container'
+  const mount = document.createElement('div')
+  const handle = document.createElement('button')
+  handle.draggable = true
+  host.append(mount, handle)
+  document.body.append(host)
+  editor.mount(mount)
+  const previousElementsFromPoint = document.elementsFromPoint
+  t.after(() => { document.elementsFromPoint = previousElementsFromPoint; editor.unmount(); host.remove() })
+  const view = editor.prosemirrorView
+  view.posAtCoords = () => null
+  const editorRect = () => new dom.window.DOMRect(0, 0, 800, 160)
+  view.dom.getBoundingClientRect = editorRect
+  view.dom.firstElementChild.getBoundingClientRect = editorRect
+  const sideMenu = editor.getExtension(SideMenuExtension)
+  handle.addEventListener('dragstart', event => sideMenu.blockDragStart(event, editor.getBlock('image')))
+  handle.addEventListener('dragend', sideMenu.blockDragEnd)
+
+  function move(target, left, x) {
+    const targetRect = () => new dom.window.DOMRect(left, 10, 800 - left, 35)
+    target.getBoundingClientRect = targetRect
+    target.closest('.bn-block-outer').getBoundingClientRect = targetRect
+    document.elementsFromPoint = (probeX, probeY) => probeX >= left && probeY >= 10 && probeY <= 45 ? [target] : []
+    const store = new Map()
+    const dataTransfer = {
+      get types() { return [...store.keys()] },
+      clearData: () => store.clear(),
+      getData: type => store.get(type) ?? '',
+      setData: (type, value) => store.set(type, value),
+      setDragImage() {},
+    }
+    const drag = (name, element) => {
+      const event = new dom.window.MouseEvent(name, { bubbles: true, cancelable: true, clientX: x, clientY: 30 })
+      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer })
+      element.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    drag('dragstart', handle)
+    assert.ok(dataTransfer.types.includes('blocknote/html'))
+    assert.equal(!!view.dragging?.slice, true)
+    assert.equal(drag('drop', target), true)
+    drag('dragend', handle)
+  }
+  const toggleWrapper = () => view.dom.querySelector('[data-id="toggle"] .bn-toggle-wrapper')
+  const before = editor.getBlock('image')
+  assert.equal(toggleWrapper().dataset.showChildren, 'false')
+  move(toggleWrapper(), 0, 140)
+  assert.deepEqual(editor.getBlock('toggle').children.map(block => block.id), ['image', 'child'])
+  assert.deepEqual(editor.getBlock('image'), before)
+  assert.equal(toggleWrapper().dataset.showChildren, 'true')
+
+  const imageDOM = view.dom.querySelector('.bn-block[data-id="image"] .bn-block-content')
+  view.dom.querySelector('.bn-block[data-id="toggle"]').closest('.bn-block-outer').getBoundingClientRect = editorRect
+  move(imageDOM, 24, 8)
+  assert.deepEqual(editor.document.map(block => block.id), ['toggle', 'image'])
+  assert.deepEqual(editor.getBlock('toggle').children.map(block => block.id), ['child'])
+  assert.deepEqual(editor.getBlock('image'), before)
 })
 
 test('movimento puro preserva IDs, filhos e vínculos; aninhar em colunas/si mesmo é recusado', () => {
