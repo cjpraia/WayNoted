@@ -241,7 +241,7 @@ test('Mermaid respects approval, scope, page locks and privacy and rejects inval
   const source = 'flowchart TD\n A --> B'
   for (const [auth, id, input, status, code] of [
     [token, open, source, 403, 'SCOPE_REQUIRED'], ['legacy-token', locked, source, 423],
-    ['legacy-token', plain, source, 400], ['legacy-token', privateBoard, source, 404],
+    ['legacy-token', plain, source, 400, 'NOT_A_WHITEBOARD'], ['legacy-token', privateBoard, source, 404],
     ['legacy-token', open, 'sequenceDiagram\n A->>B: texto', 400, 'INVALID_MERMAID'],
     ['legacy-token', open, 'flowchart LR\n A -->', 400, 'INVALID_MERMAID'],
     ['legacy-token', open, 'flowchart LR\n A --> B\n click A doSomething', 400, 'INVALID_MERMAID'],
