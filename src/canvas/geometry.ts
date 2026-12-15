@@ -172,14 +172,15 @@ export function geometryPolyline(g: ConnectorGeometry): Point[] {
   return Array.from({ length: 25 }, (_, i) => bezierPoint(g.points, i / 24))
 }
 
-/** Point at half the path length (label position). */
-export function midpointOf(points: Point[]): Point {
+/** Point at a fraction of the path length (midpoint by default). */
+export function midpointOf(points: Point[], fraction = 0.5): Point {
   let total = 0
   for (let i = 1; i < points.length; i++) total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+  const goal = total * fraction
   let walked = 0
   for (let i = 1; i < points.length; i++) {
     const seg = Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
-    if (walked + seg >= total / 2 && seg > 0) { const t = (total / 2 - walked) / seg; return { x: points[i - 1].x + (points[i].x - points[i - 1].x) * t, y: points[i - 1].y + (points[i].y - points[i - 1].y) * t } }
+    if (walked + seg >= goal && seg > 0) { const t = (goal - walked) / seg; return { x: points[i - 1].x + (points[i].x - points[i - 1].x) * t, y: points[i - 1].y + (points[i].y - points[i - 1].y) * t } }
     walked += seg
   }
   return points[0] ?? { x: 0, y: 0 }
@@ -202,7 +203,11 @@ export function objectBounds(o: CanvasObject, lookup: Lookup): Rect {
   if (isBox(o)) return boxBounds(o)
   const points = geometryPolyline(connectorGeometry(o, lookup))
   const r = unionRects(points.map(p => ({ x: p.x, y: p.y, w: 0, h: 0 })))!
-  return inflate(r, o.label ? 24 : 8)
+  const bounds = inflate(r, 8)
+  if (!o.label) return bounds
+  const m = midpointOf(points, o.labelPosition)
+  const w = Math.min(260, o.label.length * 8 + 14)
+  return unionRects([bounds, { x: m.x - w / 2, y: m.y - 12, w, h: 24 }])!
 }
 
 export const SECTION_HEADER_MIN_WIDTH = 136
@@ -241,7 +246,7 @@ export function hitObject(o: CanvasObject, p: Point, tol: number, lookup: Lookup
     const g = connectorGeometry(o, lookup)
     const line = geometryPolyline(g)
     if (distToPolyline(p, line) <= tol + 4) return true
-    if (o.label) { const m = midpointOf(line); return Math.abs(p.x - m.x) < Math.max(30, o.label.length * 4) && Math.abs(p.y - m.y) < 14 }
+    if (o.label) { const m = midpointOf(line, o.labelPosition); return Math.abs(p.x - m.x) < Math.min(130, Math.max(30, o.label.length * 4)) && Math.abs(p.y - m.y) < 14 }
     return false
   }
   const c = center(o)

@@ -16,7 +16,7 @@ test('MCP handshake and tool calls stay on the authenticated local API', async (
   assert.equal((await handler({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).error.code, -32002)
   assert.equal((await handler({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '2025-11-25' } })).result.protocolVersion, '2025-11-25')
   const list = await handler({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
-  assert.deepEqual(list.result.tools.map(tool => tool.name).sort(), ['add_task', 'append_canvas_mermaid', 'append_to_daily', 'append_to_page', 'create_page', 'get_blocks', 'get_daily_note', 'get_page', 'get_row_properties', 'list_tasks', 'list_types', 'replace_blocks', 'run_query', 'search_pages', 'update_page', 'update_row_properties'])
+  assert.deepEqual(list.result.tools.map(tool => tool.name).sort(), ['add_task', 'append_canvas_mermaid', 'append_to_daily', 'append_to_page', 'canvas_apply', 'canvas_clear', 'canvas_delete', 'canvas_read', 'canvas_render', 'canvas_reorganize', 'canvas_set_title', 'create_page', 'get_blocks', 'get_daily_note', 'get_page', 'get_row_properties', 'list_tasks', 'list_types', 'replace_blocks', 'run_query', 'search_pages', 'update_page', 'update_row_properties'])
   const blocks = await handler({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_blocks', arguments: { pageId: '11111111-1111-4111-8111-111111111111' } } })
   assert.equal(JSON.parse(blocks.result.content[0].text).etag, 'version-one')
   assert.equal(calls[0].init.headers.Authorization, 'Bearer example-token')
@@ -29,6 +29,57 @@ test('MCP handshake and tool calls stay on the authenticated local API', async (
   assert.deepEqual(JSON.parse(calls[1].init.body), { source })
   assert.throws(() => createMcpHandler({ baseURL: 'https://example.com', token: 'example-token' }), /loopback/)
   assert.equal(await handler({ jsonrpc: '2.0', method: 'notifications/initialized' }), null)
+})
+
+test('MCP forwards every whiteboard tool contract and returns render images as MCP content', async () => {
+  const calls = [], png = 'iVBORw0KGgo='
+  const handler = createMcpHandler({ baseURL: 'http://127.0.0.1:32123', token: 'example-token', fetcher: async (url, init) => {
+    calls.push({ url: new URL(url), init })
+    const data = url.endsWith('/render') ? { mimeType: 'image/png', data: png, width: 123, height: 456 } : { ok: true }
+    return { ok: true, headers: new Map([['etag', '"scene"']]), json: async () => data }
+  } })
+  await handler({ jsonrpc: '2.0', id: 1, method: 'initialize' })
+  let id = 1
+  const pageId = '11111111-1111-4111-8111-111111111111', etag = '"original"'
+  const base = `/v1/pages/${pageId}/canvas`
+  const call = async (name, args) => (await handler({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } })).result
+  const read = await call('canvas_read', { pageId, etag, limit: 10, offset: 0 })
+  assert.equal(JSON.parse(read.content[0].text).etag, '"scene"')
+  assert.equal(calls[0].url.pathname, base)
+  assert.deepEqual(Object.fromEntries(calls[0].url.searchParams), { limit: '10', offset: '0', etag })
+  assert.equal(calls[0].init.method, 'GET')
+  for (const [name, route, body] of [
+    ['canvas_apply', 'apply', { etag, ops: [{ op: 'add_shape', ref: 'n', shape: 'rect', text: 'Início' }], place: { at: { x: 0, y: 20 } } }],
+    ['canvas_clear', 'clear', { etag }],
+    ['canvas_delete', 'delete', { etag, ids: ['a'] }],
+    ['canvas_set_title', 'title', { etag, title: 'Fluxo' }],
+    ['canvas_reorganize', 'reorganize', { etag, ids: ['a'], direction: 'RL' }],
+    ['append_canvas_mermaid', 'mermaid', { source: 'flowchart LR; A --> B', place: 'replace', groupId: 'diagram' }],
+    ['canvas_render', 'render', { region: 'fit', scale: 2 }],
+  ]) {
+    const response = await call(name, { pageId, ...body })
+    assert.equal(response.isError, false)
+    const { url, init } = calls.at(-1)
+    assert.equal(url.pathname, `${base}/${route}`)
+    assert.equal(init.method, 'POST')
+    assert.deepEqual(JSON.parse(init.body), body)
+    if (name === 'canvas_render') {
+      assert.deepEqual(response.content[1], { type: 'image', data: png, mimeType: 'image/png' })
+      assert.deepEqual(response.structuredContent, { mimeType: 'image/png', width: 123, height: 456, etag: '"scene"' })
+    }
+  }
+  const whiteboard = { title: 'Fluxo', kind: 'whiteboard' }
+  assert.equal((await call('create_page', whiteboard)).isError, false)
+  assert.equal(calls.at(-1).url.pathname, '/v1/pages')
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body), whiteboard)
+})
+
+test('MCP reports an unavailable app when the discovered local endpoint is offline', async () => {
+  const handler = createMcpHandler({ baseURL: 'http://127.0.0.1:32123', token: 'example-token', locale: 'pt', fetcher: async () => { throw new TypeError('fetch failed') } })
+  await handler({ jsonrpc: '2.0', id: 1, method: 'initialize' })
+  const { result } = await handler({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_pages', arguments: {} } })
+  assert.equal(result.isError, true)
+  assert.match(result.content[0].text, /API local.*indisponível.*Abra o app/)
 })
 
 test('webhooks only deliver signed local events, retry failure and do not redeliver success', async () => {

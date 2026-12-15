@@ -277,7 +277,9 @@ function guardForApi(storage, dir = storage.directory) {
     loadDoc: async id => { guardId(id); return storage.loadDoc(id) },
     saveDoc: async (id, ...rest) => { guardId(id); return storage.saveDoc(id, ...rest) },
     editDocument: async (id, ...rest) => { guardId(id); return storage.editDocument(id, ...rest) },
-    appendCanvasMermaid: async (id, additions) => { guardId(id); return storage.appendCanvasMermaid(id, additions) },
+    readCanvasScene: async (id, options) => { guardId(id); return storage.readCanvasScene(id, options) },
+    mutateCanvasScene: async (id, etag, transform) => { guardId(id); return storage.mutateCanvasScene(id, etag, transform) },
+    setCanvasTitle: async (id, title, etag) => { guardId(id); return storage.setCanvasTitle(id, title, etag) },
     listVersions: async id => { guardId(id); return storage.listVersions(id) },
     listActivity: async () => { const ids = hidden(); return (await storage.listActivity()).filter(entry => !ids.has(entry.pageId)) },
   }

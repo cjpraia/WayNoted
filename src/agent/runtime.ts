@@ -8,7 +8,22 @@ import { parseQueryText } from '../query/text.ts'
 import { setRegisteredTypes } from '../objecttypes/registry.ts'
 import { valueText } from '../components/database/filterEngine.ts'
 import { addDays, applyDailyTemplateFull, dailyBlocksText, dailyDatabaseSchema, dailyDateProperty, dailyIndex, dailyTitle, defaultDailyTemplate, isISODate, localDay, type DailyLocale } from '../daily/dailyCore.ts'
-export { importMermaidFlowchart, placeMermaidObjects } from '../canvas/mermaidImport.ts'
+import { normalizeCanvas, type CanvasObject } from '../canvas/model.ts'
+import { canvasAgentBounds } from '../canvas/agentScene.ts'
+export { importMermaidDiagram, importMermaidFlowchart, placeMermaidObjects } from '../canvas/mermaidImport.ts'
+export { applyCanvasOps, appendCanvasObjects, clearCanvasObjects, deleteCanvasObjects, canvasParentSections } from '../canvas/agentScene.ts'
+export { reorganizeCanvasObjects } from '../canvas/reorganize.ts'
+export { canvasToSvg } from '../canvas/svg.ts'
+export { LIGHT_PALETTE } from '../canvas/model.ts'
+
+export function canvasRenderBounds(objects: CanvasObject[]) {
+  const bounds = canvasAgentBounds(objects.filter(object => !object.hidden), objects)
+  return bounds ? { x: bounds.x - 32, y: bounds.y - 32, w: bounds.w + 64, h: bounds.h + 64 } : { x: 0, y: 0, w: 400, h: 300 }
+}
+
+export function normalizeCanvasRenderObjects(objects: unknown) {
+  return normalizeCanvas({ objects }).data.objects
+}
 import type { Page, Property } from '../types.ts'
 import type { ObjectType } from '../objecttypes/model.ts'
 

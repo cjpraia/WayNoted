@@ -10,6 +10,11 @@ import './agent.css'
 export const changeKindLabel = (kind: string): string => ({
   'page.create': t('Criar página', 'Create page'), 'page.update': t('Alterar página', 'Change page'), 'blocks.replace': t('Reescrever o conteúdo da página', 'Rewrite the page content'),
   'blocks.append': t('Acrescentar à página', 'Append to page'), 'daily.append': t('Acrescentar à nota diária', 'Append to the daily note'), 'daily.create': t('Criar a nota diária', 'Create the daily note'),
+  'canvas.apply': t('Editar objetos na lousa', 'Edit whiteboard objects'),
+  'canvas.delete': t('Apagar objetos da lousa', 'Delete whiteboard objects'),
+  'canvas.clear': t('Limpar todos os objetos da lousa', 'Clear all whiteboard objects'),
+  'canvas.title': t('Renomear a lousa', 'Rename the whiteboard'),
+  'canvas.reorganize': t('Reorganizar a lousa', 'Reorganize the whiteboard'),
   'canvas.mermaid.append': t('Adicionar diagrama Mermaid à lousa', 'Append a Mermaid diagram to the whiteboard'),
   'task.add': t('Adicionar tarefa', 'Add task'), 'row.update': t('Alterar propriedades de uma linha', 'Change row properties'),
 } as Record<string, string>)[kind] ?? kind

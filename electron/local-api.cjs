@@ -5,6 +5,8 @@ const { guardAiPrivate } = require('./agent-privacy.cjs')
 const { legacyAccess } = require('./agent-access.cjs')
 const { diffBlocks, diffValues } = require('./agent-diff.cjs')
 const { loadAgentRuntime } = require('./agent-runtime.cjs')
+const { handleCanvasRequest } = require('./canvas-api.cjs')
+const { TOOLS } = require('./mcp-server.cjs')
 const { dateExtras } = require('./date-extras.cjs')
 const clip = require('./clip.cjs')
 const { exposeBlocks, mergeCanvasBlocks, assertProtectedPreserved } = require('./canvas-guard.cjs')
@@ -95,8 +97,9 @@ async function body(req, limit = 16 * 1024 * 1024) {
 function send(res, status, data, headers = {}) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers }); res.end(JSON.stringify(data)) }
 
 // ---------- helpers de conteúdo ----------
-const ERROR_CODES = new Set(['CANVAS_PROTECTED', 'CANVAS_FULL', 'INVALID_MERMAID', 'SYNCED_BLOCK_PROTECTED', 'APPROVAL_REJECTED', 'APPROVAL_TIMEOUT', 'SCOPE_REQUIRED', 'REVOKED', 'CLIP_RESOURCE_UNAVAILABLE', 'CLIP_RESOURCE_URL_UNAVAILABLE'])
+const ERROR_CODES = new Set(['CANVAS_PROTECTED', 'CANVAS_FULL', 'CANVAS_ETAG_REQUIRED', 'CANVAS_RENDER_ERROR', 'CANVAS_CONFLICT', 'CANVAS_OBJECT_LOCKED', 'INVALID_CANVAS_OP', 'CANVAS_TEXT_UNSUPPORTED', 'NOT_A_WHITEBOARD', 'INVALID_MERMAID', 'SYNCED_BLOCK_PROTECTED', 'APPROVAL_REJECTED', 'APPROVAL_TIMEOUT', 'SCOPE_REQUIRED', 'REVOKED', 'CLIP_RESOURCE_UNAVAILABLE', 'CLIP_RESOURCE_URL_UNAVAILABLE'])
 const fail = (status, message, code) => { throw Object.assign(new Error(message), { status, ...(code ? { code } : {}) }) }
+const rejectWhiteboardText = () => fail(400, 'Text blocks are invisible on whiteboards. Use canvas_apply with add_text or add_note, or append_canvas_mermaid for a flowchart.', 'CANVAS_TEXT_UNSUPPORTED')
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const validDay = value => typeof value === 'string' && DATE.test(value) && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value
 const inline = text => [{ type: 'text', text, styles: {} }]
@@ -130,7 +133,7 @@ const CLIP_ROUTES = new Set(['/v1/clip', '/v1/clip/pair', '/v1/clip/whoami'])
 const clampLimit = (value, fallback = 200) => Math.max(1, Math.min(1000, Math.floor(Number(value)) || fallback))
 
 /** Opt-in API, bound exclusively to loopback, without browser-origin access. */
-async function startLocalApi({ storage: rawStorage, token, onChange, port = 0, access: providedAccess, paused = () => false }) {
+async function startLocalApi({ storage: rawStorage, token, onChange, port = 0, access: providedAccess, paused = () => false, rasterizeCanvas }) {
   // Páginas "Privadas para IA" (e suas subpáginas) nunca aparecem para agentes (A1).
   const storage = guardAiPrivate(rawStorage)
   const access = providedAccess ?? legacyAccess(token)
@@ -254,7 +257,9 @@ async function startLocalApi({ storage: rawStorage, token, onChange, port = 0, a
       client = access.authenticate(req.headers.authorization || '')
       if (!client) return send(res, 401, { error: 'Bearer token required' })
       if (client.kind === 'clipper') fail(403, 'Este token só pode criar recortes em /v1/clip.', 'SCOPE_REQUIRED')
-      const writes = req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'POST' && url.pathname === '/v1/query')
+      const canvasRoute = parts[0] === 'v1' && parts[1] === 'pages' && parts[3] === 'canvas' && parts.length <= 5
+      const readPost = req.method === 'POST' && (url.pathname === '/v1/query' || (canvasRoute && parts[4] === 'render'))
+      const writes = req.method !== 'GET' && req.method !== 'HEAD' && !readPost
       if (writes && !client.scopes.includes('write')) fail(403, 'Este cliente tem acesso somente de leitura. Ative "escrever" para ele em Configurações → Dados → Agentes.', 'SCOPE_REQUIRED')
       if (!client.scopes.includes('read')) fail(403, 'Este cliente não tem permissão de leitura.', 'SCOPE_REQUIRED')
       /** Toda escrita passa por aqui antes de gravar: pede aprovação (ou segue se o cliente é automático/liberado). */
@@ -265,6 +270,7 @@ async function startLocalApi({ storage: rawStorage, token, onChange, port = 0, a
 
       async function appendToDoc(id, page, additions, { gated = false, kind = 'blocks.append' } = {}) {
         if (page.locked) fail(423, 'Page is locked')
+        if (page.canvas) rejectWhiteboardText()
         for (let attempt = 0; attempt < 3; attempt++) {
           const stored = await storage.loadDoc(id), current = stored ?? []
           if (!gated) {
@@ -310,6 +316,7 @@ async function startLocalApi({ storage: rawStorage, token, onChange, port = 0, a
         return { pageId: id, created: true, blocks: additions.length ? await appendToDoc(id, page, additions, { gated: true }) : built.blocks }
       }
 
+      if (req.method === 'GET' && url.pathname === '/v1/tools') return send(res, 200, { tools: TOOLS })
       if (req.method === 'GET' && url.pathname === '/v1/whoami') {
         call.action = 'whoami'
         return send(res, 200, { client: client.name, scopes: client.scopes, autoWrite: !!client.autoWrite, approvalTimeoutSec: (await access.settings?.())?.timeoutSec ?? 60 })
@@ -383,10 +390,25 @@ async function startLocalApi({ storage: rawStorage, token, onChange, port = 0, a
         call.action = 'page.create'
         const input = await body(req)
         if (!input || typeof input.title !== 'string' || input.parentId && (!isLivePage(input.parentId, meta.pages) || meta.pages[input.parentId].locked && !meta.pages[input.parentId].database)) return send(res, 400, { error: 'Invalid title or parent' })
+        if (input.kind !== undefined && input.kind !== 'whiteboard' && input.kind !== 'page') fail(400, 'Page kind must be page or whiteboard')
+        const whiteboard = input.kind === 'whiteboard'
+        if (whiteboard && (input.text !== undefined || input.blocks !== undefined)) rejectWhiteboardText()
+        if (whiteboard && input.title.length > 300) fail(400, 'Expected a whiteboard title up to 300 characters')
         const initial = input.text !== undefined || input.blocks !== undefined ? blocksFromInput(input) : []
         call.target = input.title
         await gate({ kind: 'page.create', title: input.title, parentTitle: input.parentId ? meta.pages[input.parentId].title : '', diff: diffBlocks([], [{ type: 'heading', content: inline(input.title) }, ...initial]) })
         const id = randomUUID()
+        if (whiteboard) {
+          let page
+          const next = await storage.mutateMeta(current => {
+            const parent = input.parentId ? current.pages[input.parentId] : null
+            if (input.parentId && (!isLivePage(input.parentId, current.pages) || parent.locked || parent.canvas || parent.database)) fail(400, 'Invalid whiteboard parent')
+            page = { ...newPage(current, { id, parentId: input.parentId || null, title: input.title }), canvas: { version: 1 } }
+            return { ...current, pages: { ...current.pages, [id]: page } }
+          })
+          await emit({ meta: next })
+          return send(res, 201, page)
+        }
         const page = newPage(meta, { id, parentId: input.parentId || null, title: input.title })
         await storage.saveDoc(id, initial)
         const next = await storage.saveMeta({ ...meta, pages: { ...meta.pages, [id]: page } }, meta)
@@ -396,24 +418,15 @@ async function startLocalApi({ storage: rawStorage, token, onChange, port = 0, a
       const id = parts[2], page = meta.pages[id]
       call.target = page.title || id
       if (parts.length === 3 && req.method === 'GET') { call.action = 'page.read'; return send(res, 200, page) }
-      if (parts.length === 5 && parts[3] === 'canvas' && parts[4] === 'mermaid' && req.method === 'POST') {
-        call.action = 'canvas.mermaid.append'
-        if (!page.canvas || page.database) fail(400, 'Page is not a whiteboard')
-        if (page.locked) fail(423, 'Page is locked')
-        const input = await body(req, 64 * 1024)
-        const { importMermaidFlowchart } = await loadAgentRuntime()
-        const additions = importMermaidFlowchart(input?.source)
-        const connectors = additions.filter(object => object.type === 'connector').length
-        const shapes = additions.length - connectors
-        const summary = locale === 'en-US' ? `Shapes: ${shapes} · Connectors: ${connectors}` : `Formas: ${shapes} · Conexões: ${connectors}`
-        const proposal = [summary, ...input.source.split(/\r\n?|\n/)].map(text => ({ type: 'paragraph', content: inline(text) }))
-        await gate({ kind: 'canvas.mermaid.append', pageId: id, title: page.title, diff: diffBlocks([], proposal) })
-        const next = await storage.appendCanvasMermaid(id, additions)
-        emit({ documentId: id, meta: next })
-        return send(res, 201, { pageId: id, objectIds: additions.map(object => object.id), appended: additions.length })
+      if (canvasRoute) {
+        const action = parts[4] ?? null
+        call.action = action === 'mermaid' ? 'canvas.mermaid.append' : 'canvas.' + (action ?? 'read')
+        const result = await handleCanvasRequest({ req, url, page, id, action, storage, body, gate, emit, locale, rasterize: rasterizeCanvas })
+        return send(res, result.status, result.data, result.headers)
       }
       if (parts.length === 4 && parts[3] === 'append' && req.method === 'POST') {
         call.action = 'page.append'
+        if (page.canvas) rejectWhiteboardText()
         if (page.database) return send(res, 400, { error: 'Cannot append text to a database' })
         const additions = blocksFromInput(await body(req))
         if (!additions.length) return send(res, 400, { error: 'Nothing to append' })
@@ -493,7 +506,7 @@ async function startLocalApi({ storage: rawStorage, token, onChange, port = 0, a
         }
         if (patch.trashed !== undefined) patch.trashedAt = patch.trashed ? Date.now() : null
         // Lousa: um agente não manda para a lixeira uma página que contém quadro (U1, docs/USAGE.md).
-        if (patch.trashed === true && hasCanvas(await storage.loadDoc(id))) fail(409, 'CANVAS_PROTECTED: a página contém uma lousa; só o app pode movê-la para a lixeira.', 'CANVAS_PROTECTED')
+        if (patch.trashed === true && (page.canvas || hasCanvas(await storage.loadDoc(id)))) fail(409, 'CANVAS_PROTECTED: a página contém uma lousa; só o app pode movê-la para a lixeira.', 'CANVAS_PROTECTED')
         const changes = Object.fromEntries(Object.entries(patch).filter(([key, value]) => key !== 'trashedAt' && page[key] !== value))
         if (Object.keys(changes).length) await gate({ kind: 'page.update', pageId: id, title: page.title, diff: diffValues({ title: page.title, favorite: page.favorite, trashed: page.trashed }, changes) })
         const updated = { ...page, ...patch, updatedAt: Date.now(), updatedBy: 'Local API' }
@@ -508,6 +521,7 @@ async function startLocalApi({ storage: rawStorage, token, onChange, port = 0, a
         if (req.method === 'PUT') {
           call.action = 'blocks.write'
           if (page.locked) return send(res, 423, { error: 'Page is locked' })
+          if (page.canvas) rejectWhiteboardText()
           if (req.headers['if-match'] !== etag(shown)) return send(res, 412, { error: 'Read the current blocks and supply their ETag in If-Match' })
           const incoming = await body(req)
           if (!Array.isArray(incoming)) return send(res, 400, { error: 'Expected an array of blocks' })

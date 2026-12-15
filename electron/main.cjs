@@ -23,6 +23,7 @@ const browserStorage = require('./browser-storage.cjs')
 const pageLocks = require('./vault-pages.cjs')
 const { registerVaultIpc } = require('./vault-ipc.cjs')
 const { startLocalApi } = require('./local-api.cjs')
+const rasterizeCanvas = require('./canvas-png.cjs').createCanvasRasterizer(BrowserWindow)
 const { createAgentAccess } = require('./agent-access.cjs')
 const { registerAgentIpc } = require('./agent-ipc.cjs')
 const { createOpenFiles, registerOpenFileIpc, isOpenablePath } = require('./open-file.cjs')
@@ -1017,7 +1018,7 @@ function configureLocalApi(id, enabled) {
     if (!secret) { secret = { token: require('node:crypto').randomBytes(32).toString('hex') }; await atomicWrite(file, JSON.stringify(secret)) }
     const access = agentAccessFor(id)
     await access.load(); await access.adoptLegacyToken(secret.token)
-    const service = await startLocalApi({ storage: pageLocks.guardForApi(storage(id)), token: secret.token, access, port: secret.port || 0, onChange: change => broadcast(id, change), paused: isSavingUpdate })
+    const service = await startLocalApi({ storage: pageLocks.guardForApi(storage(id)), token: secret.token, access, port: secret.port || 0, onChange: change => broadcast(id, change), paused: isSavingUpdate, rasterizeCanvas })
     const activePort = Number(new URL(service.url).port)
     if (secret.port !== activePort) { secret.port = activePort; await atomicWrite(file, JSON.stringify(secret)) }
     localApis.set(id, { ...service, token: secret.token })

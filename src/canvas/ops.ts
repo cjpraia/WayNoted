@@ -68,6 +68,7 @@ export function cloneObjects(source: readonly CanvasObject[], dx: number, dy: nu
     copy.id = idMap.get(o.id)!
     if (copy.groupId) copy.groupId = groupMap.get(copy.groupId) ?? groupMap.set(copy.groupId, newObjectId()).get(copy.groupId)!
     delete copy.locked
+    delete copy.agentBatchId
     if (isConnector(copy)) {
       // Pontas ligadas a objetos fora da cópia continuam ligadas ao original (como no Figma); dentro, à cópia.
       if (copy.from.id && idMap.has(copy.from.id)) copy.from.id = idMap.get(copy.from.id)

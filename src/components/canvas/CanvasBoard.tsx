@@ -25,6 +25,7 @@ import { libraryItem, type CanvasLibraryItem } from '../../canvas/library'
 import { sceneFromPng, sceneFromSvg } from '../../canvas/scene'
 import { TOOL_KEYS, type Tool } from './tools'
 import { createMindMapBranch, createMindMapRoot, isMindMapTopic } from '../../canvas/mindMap'
+import { reorganizeCanvasObjects } from '../../canvas/reorganize'
 
 const PAGE_DND = COMPAT.record027
 const HEADER_QUERY_MARGIN = SECTION_HEADER_MIN_WIDTH + 8
@@ -1276,6 +1277,15 @@ export const CanvasBoard = memo(function CanvasBoard({ pageId, title, data, read
       {minimapOpen && <Minimap handleRef={minimapRef} getObjects={current} getIndex={() => { ensureIndex(); return indexRef.current }} getView={() => viewRef.current} theme={theme}
         onCenter={(p, animate) => { if (animate) animateTo({ k: viewRef.current.k, cx: p.x, cy: p.y }, 220); else { const v = viewRef.current; v.tx = v.w / 2 - p.x * v.k; v.ty = v.h / 2 - p.y * v.k; viewChanged() } }} />}
       <BoardMenu settings={settings} hasSelection={selection.size > 0} onGrid={() => updateSettings({ grid: !settingsRef.current.grid })} onSnap={() => updateSettings({ snap: !settingsRef.current.snap })}
+        onReorganize={() => {
+          const ids = selectionRef.current.size ? [...selectionRef.current] : undefined
+          try {
+            commit(reorganizeCanvasObjects(objectsRef.current, { ids }))
+            setNotice('')
+          } catch {
+            setNotice(t('O novo layout ultrapassa o espaço disponível na lousa.', 'The new layout exceeds the available whiteboard space.'))
+          }
+        }}
         onFind={() => setFindOpen(true)} onExport={runExport} readOnly={readOnly} layers={layersOpen} onLayers={toggleLayers} />
       {findOpen && <FindBar search={searchObjects} onGo={focusObject} onClose={() => { setFindOpen(false); rootRef.current?.focus() }} />}
       {pickerOpen && <PagePicker excludeId={pageId} onPick={ids => { setPickerOpen(false); addPages(ids); rootRef.current?.focus() }} onClose={() => setPickerOpen(false)} />}
@@ -1349,7 +1359,7 @@ function TextEditor({ object, lookup, theme, onChange, onDone }: { object: Canva
   let value = ''
   let className = 'cv-text-editor'
   if (object.type === 'connector') {
-    const m = midpointOf(geometryPolyline(connectorGeometry(object, lookup)))
+    const m = midpointOf(geometryPolyline(connectorGeometry(object, lookup)), object.labelPosition)
     style = { left: m.x - 110, top: m.y - 14, width: 220, height: 28, fontSize: 13, textAlign: 'center' }
     value = object.label ?? ''
     className += ' is-label'

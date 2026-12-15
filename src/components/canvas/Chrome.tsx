@@ -97,7 +97,7 @@ export function Minimap({ handleRef, getObjects, getIndex, getView, onCenter, th
 
 // ---------- menu superior ----------
 
-export function BoardMenu({ settings, hasSelection, onGrid, onSnap, onFind, onExport, readOnly, layers, onLayers }: { layers?: boolean; onLayers?(): void; settings: { grid: boolean; snap: boolean }; hasSelection: boolean; onGrid(): void; onSnap(): void; onFind(): void; onExport(format: 'png' | 'svg' | 'pdf', selection: boolean): void; readOnly: boolean }) {
+export function BoardMenu({ settings, hasSelection, onGrid, onSnap, onFind, onExport, onReorganize, readOnly, layers, onLayers }: { layers?: boolean; onLayers?(): void; settings: { grid: boolean; snap: boolean }; hasSelection: boolean; onGrid(): void; onSnap(): void; onFind(): void; onReorganize(): void; onExport(format: 'png' | 'svg' | 'pdf', selection: boolean): void; readOnly: boolean }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [scope, setScope] = useState<'all' | 'selection'>('all')
@@ -111,6 +111,7 @@ export function BoardMenu({ settings, hasSelection, onGrid, onSnap, onFind, onEx
   return <div className="cv-menu" ref={wrap}>
     <IconButton icon="find" label={t('Buscar na lousa', 'Find on whiteboard')} kbd="⌘F" onClick={onFind} />
     {onLayers && <IconButton icon="layers" label={t('Camadas', 'Layers')} active={!!layers} onClick={onLayers} />}
+    {!readOnly && <IconButton icon="distributeV" label={hasSelection ? t('Reorganizar seleção', 'Reorganize selection') : t('Reorganizar lousa', 'Reorganize whiteboard')} onClick={onReorganize} />}
     {!readOnly && <IconButton icon="grid" label={t('Grade', 'Grid')} active={settings.grid} onClick={onGrid} />}
     {!readOnly && <IconButton icon="snap" label={t('Alinhar a objetos (snap)', 'Snap to objects')} active={settings.snap} onClick={onSnap} />}
     <IconButton icon="export" label={t('Exportar lousa', 'Export whiteboard')} active={open} onClick={() => setOpen(!open)} />

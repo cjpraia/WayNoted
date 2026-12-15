@@ -18,11 +18,12 @@ export interface SvgOptions {
   cardHref?: (pageId: string) => string | null
   /** Fixed output width (preview); default = world units. */
   width?: number
+  height?: number
   background?: boolean
   sectionName?: string
 }
 
-export const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+export const esc = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const n = (v: number) => Math.round(v * 100) / 100
 const measure = (size: number) => (s: string) => s.length * size * 0.56
 
@@ -136,7 +137,7 @@ function connectorSvg(o: ConnectorObject, opts: SvgOptions, lookup: ReturnType<t
   if (o.startArrow) out += arrow(line[0], line[1] ?? line[0], color)
   const label = dead ? (o.label ? `${o.label} · ` : '') + DEAD_LABEL.value : o.label
   if (label) {
-    const m = midpointOf(line), w = Math.min(260, label.length * 7.3 + 14)
+    const m = midpointOf(line, o.labelPosition), w = Math.min(260, label.length * 7.3 + 14)
     out += `<rect x="${n(m.x - w / 2)}" y="${n(m.y - 11)}" width="${n(w)}" height="22" rx="11" fill="${p.bg}" stroke="${p.border}"/>` + text(label, { x: m.x - w / 2 + 7, y: m.y - 9, w: w - 14, h: 18 }, 13, dead ? p.muted : p.text, p.font, 'center', false, 500)
   }
   return `<g data-id="${esc(o.id)}"${opacity(o)}>${out}</g>`
@@ -149,7 +150,7 @@ export function canvasToSvg(all: readonly CanvasObject[], opts: SvgOptions): str
   const pad = opts.padding ?? 32
   const area = opts.bounds ?? unionRects(objects.map(o => objectExportBounds(o, lookup))) ?? { x: 0, y: 0, w: 400, h: 300 }
   const box = { x: area.x - pad, y: area.y - pad, w: Math.max(1, area.w + pad * 2), h: Math.max(1, area.h + pad * 2) }
-  const width = opts.width ?? Math.round(box.w), height = Math.round(width * box.h / box.w)
+  const width = opts.width ?? Math.round(box.w), height = opts.height ?? Math.round(width * box.h / box.w)
   const parts = objects.map(o => isBox(o) ? boxSvg(o, opts) : o.type === 'connector' ? connectorSvg(o, opts, lookup) : '')
   const bg = opts.background === false ? '' : `<rect x="${n(box.x)}" y="${n(box.y)}" width="${n(box.w)}" height="${n(box.h)}" fill="${opts.palette.bg}"/>`
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${n(box.x)} ${n(box.y)} ${n(box.w)} ${n(box.h)}" role="img">${bg}${parts.join('')}</svg>`

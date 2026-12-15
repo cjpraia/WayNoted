@@ -126,7 +126,7 @@ async function run(argv, io = {}) {
     switch (command) {
       case 'whoami': {
         const data = await call('GET', '/v1/whoami')
-        show(data, d => `${d.client}\n${tr(env, 'escopos', 'scopes')}: ${d.scopes.join(', ')}${d.autoWrite ? ' · ' + tr(env, 'escrita automática', 'auto-write') : ''}\n${tr(env, 'prazo de aprovação', 'approval timeout')}: ${d.approvalTimeoutSec} s`)
+        show({ ...data, url }, d => `${d.client}\n${tr(env, 'escopos', 'scopes')}: ${d.scopes.join(', ')}${d.autoWrite ? ' · ' + tr(env, 'escrita automática', 'auto-write') : ''}\n${tr(env, 'prazo de aprovação', 'approval timeout')}: ${d.approvalTimeoutSec} s\n${d.url}`)
         return 0
       }
       case 'search': {

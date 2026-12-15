@@ -21,7 +21,9 @@ export type FontKind = 'sans' | 'hand' | 'mono'
 /** Optional style shared by boxes and connectors (absent = default: opaque, solid 2 px, crisp, sans). */
 export interface StyleProps { opacity?: number; strokeStyle?: Exclude<StrokeStyle, 'solid'>; strokeWidth?: number; /** "Estilo à mão": 1 arquiteto · 2 artista · 3 cartunista. */ sketch?: 1 | 2 | 3; font?: Exclude<FontKind, 'sans'>
   /** Lista de camadas: nome próprio e visibilidade (oculto = não desenha, não seleciona, não exporta). */
-  layerName?: string; hidden?: boolean }
+  layerName?: string; hidden?: boolean
+  /** Identifies an agent batch for replacement without grouping objects in the editor. */
+  agentBatchId?: string }
 export interface BoxBase extends StyleProps { id: string; x: number; y: number; w: number; h: number; rotation?: number; locked?: boolean; groupId?: string }
 export interface PageCardObject extends BoxBase { type: 'page'; pageId: string }
 export interface DatabaseCardObject extends BoxBase { type: 'database'; pageId: string }
@@ -35,7 +37,7 @@ export interface ImageObject extends BoxBase { type: 'image'; src: string; name:
 export interface FileObject extends BoxBase { type: 'file'; data: string; name: string; size: number; mime: string }
 export interface SectionObject extends BoxBase { type: 'section'; title: string; color: CanvasColor }
 export interface ConnectorEnd { id?: string; side?: Side; anchor?: { u: number; v: number }; x: number; y: number }
-export interface ConnectorObject extends StyleProps { id: string; type: 'connector'; from: ConnectorEnd; to: ConnectorEnd; route: Route; bend?: { dx: number; dy: number }; label?: string; color: CanvasColor; startArrow?: boolean; endArrow?: boolean; locked?: boolean; groupId?: string }
+export interface ConnectorObject extends StyleProps { id: string; type: 'connector'; from: ConnectorEnd; to: ConnectorEnd; route: Route; bend?: { dx: number; dy: number }; label?: string; labelPosition?: number; color: CanvasColor; startArrow?: boolean; endArrow?: boolean; locked?: boolean; groupId?: string }
 
 export type BoxObject = PageCardObject | DatabaseCardObject | NoteObject | TextObject | ShapeObject | DrawObject | ImageObject | FileObject | SectionObject
 export type CanvasObject = BoxObject | ConnectorObject
@@ -99,6 +101,7 @@ export function normalizeObject(raw: unknown): CanvasObject | null {
   if (!isObj(raw) || typeof raw.id !== 'string' || !raw.id || typeof raw.type !== 'string') return null
   const base: Record<string, unknown> = { id: raw.id }
   if (raw.locked === true) base.locked = true
+  if (typeof raw.agentBatchId === 'string' && raw.agentBatchId && raw.agentBatchId.length <= 120) base.agentBatchId = raw.agentBatchId
   if (typeof raw.groupId === 'string' && raw.groupId) base.groupId = raw.groupId
   if (raw.type === 'connector') {
     const out: ConnectorObject = { ...(base as { id: string }), type: 'connector', from: normalizeEnd(raw.from), to: normalizeEnd(raw.to),
@@ -107,7 +110,12 @@ export function normalizeObject(raw: unknown): CanvasObject | null {
       out.bend = { dx: num(raw.bend.dx, 0), dy: num(raw.bend.dy, 0) }
     }
     normalizeStyle(raw, out as unknown as Record<string, unknown>)
-    if (typeof raw.label === 'string' && raw.label) out.label = raw.label
+    if (typeof raw.label === 'string' && raw.label) {
+      out.label = raw.label
+      if (typeof raw.labelPosition === 'number' && Number.isFinite(raw.labelPosition)) {
+        out.labelPosition = num(raw.labelPosition, 0.5, 0.05, 0.95)
+      }
+    }
     if (raw.startArrow === true) out.startArrow = true
     out.endArrow = raw.endArrow !== false
     if (out.from.id && out.from.id === out.to.id && !(out.from.anchor && out.to.anchor)) {

@@ -4,9 +4,9 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
-import { createInterface } from 'node:readline'
+import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { checkPackagedMcp } from './check-packaged-mcp.mjs'
 const run = promisify(execFile)
 const option = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
 const installer = option('installer')
@@ -95,6 +95,11 @@ try {
   const created = await eventually(async () => (await request('/v1/pages')).results.find(item => item.title === 'Windows package persistence check'))
   await eventually(async () => JSON.stringify(await request(`/v1/pages/${created.id}/blocks`)).includes('Persistent content from the installed Windows application.'))
   check('Keyboard creates a page and persists title and body')
+  const cli = process.platform === 'win32'
+    ? path.join(path.dirname(appPath), 'resources', 'bin', 'workspace.exe')
+    : path.join(path.dirname(appPath), '..', 'Resources', 'bin', 'workspace')
+  const toolCount = await checkPackagedMcp({ cli, env, apiUrl: api.url, token: client.token, searchText: created.title })
+  check('Bundled MCP discovers the app and advertises the same tools as the local API', { toolCount })
   await page.evaluate(() => window.api.copyText('Windows clipboard check'))
   assert.equal(await application.evaluate(({ clipboard }) => clipboard.readText()), 'Windows clipboard check'); check('System clipboard')
   await page.screenshot({ path: path.join(artifacts, 'editor.png') })
@@ -112,20 +117,8 @@ try {
     assert.ok(ocr.ok && /WINDOWS OCR CHECK/.test(ocr.text), JSON.stringify(ocr)); check('Native Windows OCR recognizes real image text')
     const dictation = await page.evaluate(() => window.api.dictationStatus('en-US'))
     check('Offline speech capability queried', { recognizerAvailable: !!dictation.recognizer, audioCaptureTested: false })
-    const cli = path.join(path.dirname(appPath), 'resources', 'bin', 'workspace.exe')
     const { stdout } = await run(cli, ['whoami', '--json'], { env: { ...env, WORKSPACE_API_URL: api.url, WORKSPACE_API_TOKEN: client.token }, windowsHide: true, timeout: 20000 })
     assert.ok(JSON.parse(stdout)); check('Bundled CLI works without Node.js on PATH')
-    const child = spawn(cli, ['mcp'], { env: { ...env, WORKSPACE_API_URL: api.url, WORKSPACE_API_TOKEN: client.token }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
-    const pending = new Map(); let sequence = 0
-    const lines = createInterface({ input: child.stdout })
-    lines.on('line', line => { try { const value = JSON.parse(line); if (pending.has(value.id)) { pending.get(value.id)(value); pending.delete(value.id) } } catch {} })
-    const rpc = (method, params) => new Promise((resolve, reject) => { const id = ++sequence; const timer = setTimeout(() => reject(new Error('MCP request timed out: ' + method)), 20000); pending.set(id, value => { clearTimeout(timer); value.error ? reject(new Error(value.error.message)) : resolve(value.result) }); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
-    try {
-      await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'Package check', version: '1' } })
-      const tools = await rpc('tools/list', {}); assert.ok(tools.tools.some(tool => tool.name === 'update_row_properties'))
-      const search = await rpc('tools/call', { name: 'search_pages', arguments: { query: 'Windows package persistence check' } })
-      assert.ok(!search.isError && JSON.stringify(search).includes('Windows package persistence check')); check('Installed MCP communicates over stdio and reads real persisted data')
-    } finally { lines.close(); child.stdin.end(); child.kill() }
 
     const device = await page.evaluate(() => window.api.deviceCipherSet(true)); assert.equal(device.mode, 'keychain'); check('Real Windows DPAPI device encryption')
   }

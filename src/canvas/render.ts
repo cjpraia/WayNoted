@@ -304,7 +304,7 @@ function drawConnector(ctx: Ctx, v: View, o: ConnectorObject, opts: RenderOption
   if (o.startArrow) arrowHead(ctx, line[0], line[1] ?? line[0], 10 + width)
   const label = opts.hideText?.has(o.id) ? '' : dead ? (o.label ? `${o.label} · ` : '') + DEAD_LABEL.value : o.label
   if (label) {
-    const m = midpointOf(line)
+    const m = midpointOf(line, o.labelPosition)
     ctx.font = `500 13px ${p.font}`
     const w = Math.min(260, ctx.measureText(label).width + 14)
     roundRect(ctx, { x: m.x - w / 2, y: m.y - 11, w, h: 22 }, 11)

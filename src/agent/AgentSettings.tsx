@@ -19,6 +19,10 @@ export const resultLabel = (result: AgentLogEntry['result']) => ({
 const actionLabel = (action: string) => ({
   search: t('busca', 'search'), 'page.read': t('leitura de página', 'page read'), 'blocks.read': t('leitura de blocos', 'blocks read'), 'row.read': t('leitura de linha', 'row read'),
   'tasks.read': t('leitura de tarefas', 'tasks read'), 'daily.read': t('leitura da nota diária', 'daily note read'), query: t('consulta', 'query'), 'types.read': t('leitura de tipos', 'types read'),
+  'canvas.read': t('leitura da lousa', 'whiteboard read'), 'canvas.apply': t('editar a lousa', 'edit whiteboard'),
+  'canvas.clear': t('limpar a lousa', 'clear whiteboard'), 'canvas.delete': t('apagar objetos da lousa', 'delete whiteboard objects'),
+  'canvas.render': t('gerar PNG da lousa', 'render whiteboard PNG'), 'canvas.reorganize': t('reorganizar a lousa', 'reorganize whiteboard'),
+  'canvas.title': t('renomear a lousa', 'rename whiteboard'),
   'canvas.mermaid.append': t('adicionar diagrama Mermaid à lousa', 'append a Mermaid diagram to the whiteboard'),
   'page.create': t('criar página', 'create page'), 'page.update': t('alterar página', 'change page'), 'page.append': t('acrescentar à página', 'append to page'), 'blocks.write': t('reescrever página', 'rewrite page'),
   'row.write': t('alterar linha', 'change row'), 'tasks.add': t('adicionar tarefa', 'add task'), 'daily.append': t('acrescentar à nota diária', 'append to daily note'), 'clip.create': t('recorte da web', 'web clip'), 'clip.pair': t('pareamento do clipper', 'clipper pairing'),

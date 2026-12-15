@@ -23,7 +23,7 @@ workspace types list
 workspace query "list from tasks where due < today"
 ```
 
-The CLI discovers the connection in the local profile. Explicit configuration supports `--url`, `--token`, `--data-dir`, and the `WORKSPACE_API_URL`, `WORKSPACE_API_TOKEN`, `WORKSPACE_DATA_DIR`, and `WORKSPACE_USER_DATA` environment variables. `--json` returns structured output; see `workspace help` for each operation's arguments.
+The CLI discovers the connection in the local profile. Run `workspace whoami` to see the active API address. Explicit configuration supports `--url`, `--token`, `--data-dir`, and the `WORKSPACE_API_URL`, `WORKSPACE_API_TOKEN`, `WORKSPACE_DATA_DIR`, and `WORKSPACE_USER_DATA` environment variables. `--json` returns structured output; see `workspace help` for each operation's arguments.
 
 Exit codes: `0` success, `1` usage/connection error, `2` API error, `3` rejected change, `4` approval timeout.
 
@@ -55,27 +55,35 @@ Use absolute paths and replace the placeholders. Restart or reload the client se
 Available tools:
 
 - Pages and content: `search_pages`, `get_page`, `get_blocks`, `create_page`, `update_page`, `replace_blocks`, `append_to_page`.
-- Whiteboards: `append_canvas_mermaid`.
+- Whiteboards: `canvas_read`, `canvas_apply`, `canvas_delete`, `canvas_clear`, `canvas_reorganize`, `canvas_render`, `canvas_set_title`, `append_canvas_mermaid`.
 - Row properties: `get_row_properties`, `update_row_properties`.
 - Daily workflow: `list_tasks`, `add_task`, `get_daily_note`, `append_to_daily`.
 - Queries and types: `run_query`, `list_types`.
 
 Before replacing blocks, call `get_blocks` and send its `ETag`. Before editing row properties, call `get_row_properties` and send its `ETag` to `update_row_properties`. Prefer appending text when replacing the whole page is unnecessary.
 
-Properties are identified by ID. Select/status values accept option names or IDs; relations use destination record IDs. Titles, attachments, and calculated values have specific restrictions. Use `append_canvas_mermaid` to add a flowchart to an existing whiteboard. `get_blocks` returns a whiteboard summary, and `replace_blocks` protects the scene.
+Properties are identified by ID. Select/status values accept option names or IDs; relations use destination record IDs. Titles, attachments, and calculated values have specific restrictions. Use `canvas_read` to inspect a whiteboard. The general `get_blocks` tool returns its summary. For whiteboard content, choose `canvas_apply` or `append_canvas_mermaid`.
 
 ## HTTP
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/v1/whoami` | Client identity and permissions |
+| GET | `/v1/tools` | MCP tool catalog, including input schemas |
 | GET | `/v1/pages`, `/v1/search?q=text` | List and search |
 | GET | `/v1/pages/UUID` | Read a page |
 | POST | `/v1/pages` | Create a page |
 | PATCH | `/v1/pages/UUID` | Title, favorite, or trash state |
 | GET / PUT | `/v1/pages/UUID/blocks` | Read / replace blocks |
 | POST | `/v1/pages/UUID/append` | Append content |
-| POST | `/v1/pages/UUID/canvas/mermaid` | Append a Mermaid flowchart to a whiteboard |
+| GET | `/v1/pages/UUID/canvas` | Read a page of scene objects |
+| POST | `/v1/pages/UUID/canvas/apply` | Apply an atomic object batch |
+| POST | `/v1/pages/UUID/canvas/delete` | Delete objects by ID |
+| POST | `/v1/pages/UUID/canvas/clear` | Clear the scene |
+| POST | `/v1/pages/UUID/canvas/reorganize` | Lay out the scene or a selection |
+| POST | `/v1/pages/UUID/canvas/render` | Render the scene as PNG |
+| POST | `/v1/pages/UUID/canvas/title` | Rename the whiteboard |
+| POST | `/v1/pages/UUID/canvas/mermaid` | Import a Mermaid flowchart |
 | GET / PATCH | `/v1/pages/UUID/properties` | Read / edit row properties |
 | GET / POST | `/v1/tasks` | List / create tasks |
 | GET | `/v1/daily/DATE` | Daily note (`YYYY-MM-DD` or `today`) |
@@ -85,20 +93,38 @@ Properties are identified by ID. Select/status values accept option names or IDs
 
 Block replacement and property updates require `If-Match` with the previous `ETag`. There is no permanent-deletion endpoint. See `electron/local-api.cjs` and the `local-api*` and `mcp-server` tests for the detailed contract.
 
-### Add a flowchart to a whiteboard
+### Draw on a whiteboard
 
-Pass the ID of an existing whiteboard and the Mermaid source. The API adds editable shapes and connectors and preserves existing objects. The same write permissions and approval settings apply as for other content writes.
+Call `create_page` with `{"title":"Architecture","kind":"whiteboard"}`. The app uses the page title in the whiteboard header. Rename it with `canvas_set_title` or `update_page`. Text tools return `CANVAS_TEXT_UNSUPPORTED` for a whiteboard. Use `add_text` or `add_note` in `canvas_apply` for visible content.
 
-The importer supports `flowchart` and `graph` with `TB`, `TD`, `BT`, `LR`, or `RL`. Use node IDs with optional labels such as `A[Start]`, `B(Review)`, `C((Done))`, or `D{Ready?}`. Connect nodes with `-->`, `---`, `<-->`, `-.->`, or `==>`, optionally adding an edge label with `-->|Yes|`. The source limit is 10,000 characters, with up to 100 nodes and 200 edges. Unsupported syntax, such as subgraphs, styles, or other Mermaid diagram types, returns `400`.
+Call `canvas_read(pageId)` and pass its `etag` into the next write. The result includes `objects` with native types, geometry, and `parentSection`, plus `total` and `nextOffset`. For the next page, pass `offset: nextOffset` and the same `etag`. The default page size is 100 and the maximum is 200. Attachment bytes and freehand samples stay in the app. HTTP returns the ETag in both the body and the `ETag` header.
 
-```bash
-curl --fail-with-body "$WORKSPACE_API_URL/v1/pages/$BOARD_ID/canvas/mermaid" \
-  -H "Authorization: Bearer $WORKSPACE_API_TOKEN" \
-  -H "Content-Type: application/json" \
-  --data '{"source":"flowchart LR\n  A[Draft] --> B[Review] --> C[Done]"}'
+This example shows the arguments for `canvas_apply`. REST uses the same JSON body, with `pageId` in the URL. Use the ETag returned by your read, including its quote characters.
+
+```json
+{
+  "pageId": "WHITEBOARD_UUID",
+  "etag": "\"ETAG_FROM_CANVAS_READ\"",
+  "layout": "layered",
+  "direction": "LR",
+  "ops": [
+    { "op": "add_section", "ref": "input", "title": "Inputs", "contains": ["draft"] },
+    { "op": "add_shape", "ref": "draft", "shape": "rounded", "text": "Draft", "color": "blue" },
+    { "op": "add_note", "ref": "review", "text": "Review" },
+    { "op": "add_connector", "ref": "flow", "from": "draft", "to": "review", "route": "elbow", "color": "green" }
+  ]
+}
 ```
 
-A successful request returns `201` with `pageId`, `objectIds`, and `appended` (the number of objects added). Each request appends a new copy of the flowchart. The server appends to the latest scene when it saves, so this route needs no `If-Match` header.
+Each add operation has a local `ref`. The response returns `refs` (local name to object ID), `bounds` for the new items, and the updated `etag`. Connectors can use references to earlier operations or existing object IDs. Section `contains` can include objects created later in the batch. `update` takes an `id` and editable fields, `move` takes `id`, `dx` and `dy`, and `delete` takes an `id`. Use `canvas_delete` to delete a list of `ids` or `canvas_clear` to clear the board. The app requests one approval per write unless that client can write automatically. Failed batches leave the scene intact. Read again after a `409 CANVAS_CONFLICT`.
+
+Use `layout: "layered"` or `"grid"` for automatic placement, or `"none"` to keep coordinates. For existing content, `canvas_reorganize` accepts an optional list of `ids`. For new content, `place` can be `"below"`, `"right"`, `{"at":{"x":300,"y":400}}`, or `"replace"`. For replacement, reuse the prior `groupId` and send the current ETag. This batch identifier appears as `agentBatchId` in scene reads.
+
+### Import Mermaid or render PNG
+
+`append_canvas_mermaid` accepts `flowchart` and `graph`, with `TB`, `TD`, `BT`, `LR`, or `RL`. It supports subgraphs and their directions, common node shapes and labeled arrows, and palette colors from `classDef`, `class` and `style`. Hex colors map to the closest whiteboard palette color. The source limit is 30,000 characters, 300 nodes and 900 edges. The scene limit is 5,000 objects. The tool returns `refs` for Mermaid node and section IDs, plus `objectIds`, `appended`, `bounds` and the new `etag`. For `layout: "none"`, send a `coordinates` map from node ID to `{x,y}`. Appends can omit the ETag. Replacement requires it.
+
+`canvas_render` takes `region: "fit"` or a rectangle `{x,y,w,h}` in scene coordinates and an optional `scale`. It renders a PNG from the stored scene using the app's SVG renderer. The MCP returns an image and metadata. REST returns the same metadata and the base64 image in `data`. The response includes the actual pixel dimensions and scene bounds. The output shrinks to fit the image size limit.
 
 ## Webhooks
 

@@ -9,13 +9,12 @@ const productivityModule = import('./productivity-data.mjs')
 const ownershipModule = import('./page-block-ownership.mjs')
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const queues = new Map()
-const { randomUUID } = require('node:crypto')
+const { createHash, randomUUID } = require('node:crypto')
 const pageLocks = require('./vault-pages.cjs')
 const vault = require('./vault.cjs')
 const { isPageEncrypted } = require('./encryption.cjs')
 const guard = require('./canvas-guard.cjs')
 const { isPrivate, notFound } = require('./agent-privacy.cjs')
-const { loadAgentRuntime } = require('./agent-runtime.cjs')
 const schema = require('./migrations/index.cjs')
 
 /** Política de histórico: o texto das Configurações (Padrão / Mais longo / Sem limite) vira opções do armazenamento. */
@@ -183,6 +182,47 @@ function createWorkspaceStorage(directory) {
     await recoverContent()
     return readMeta()
   }
+  const sceneTag = (block, title) => '"' + createHash('sha256').update(JSON.stringify([block ?? null, title])).digest('hex') + '"'
+  async function loadCanvas(id, writable = false) {
+    const meta = await readMeta(), page = meta?.pages[id]
+    if (!page || !isLivePage(id, meta.pages) || pageLocks.isProtected(directory, id) || isPrivate(meta.pages, id)) throw notFound()
+    if (!page.canvas || page.database) throw Object.assign(new Error('Page is not a whiteboard'), { status: 400 })
+    if (writable && page.locked) throw Object.assign(new Error('Page is locked'), { status: 423 })
+    const current = await history.readDocument(docFile(id)), blocks = [...(current ?? [])]
+    const index = blocks.findIndex(guard.isCanvas), canvas = blocks[index]
+    if (canvas) {
+      const objects = canvas.props?.objects
+      if (!Array.isArray(objects) || canvas.props.opaque === true ||
+        objects.some(object => !object || typeof object.id !== 'string' || !object.id || typeof object.type !== 'string') ||
+        new Set(objects.map(object => object.id)).size !== objects.length) {
+        throw guard.canvasError('a lousa não tem uma cena válida.')
+      }
+    }
+    return { meta, page, current, blocks, index, canvas, etag: sceneTag(canvas, page.title) }
+  }
+  function assertSceneTag(expected, actual) {
+    if (expected != null && expected !== actual) {
+      throw Object.assign(new Error('The whiteboard changed. Read its scene and retry with the current ETag.'), { status: 409, code: 'CANVAS_CONFLICT' })
+    }
+  }
+  function mutateCanvasScene(id, expectedEtag, transform) {
+    return tx(async () => {
+      const { meta, current, blocks, index, canvas, etag } = await loadCanvas(id, true)
+      assertSceneTag(expectedEtag, etag)
+      const { objects = [], ...extraProps } = canvas?.props ?? { version: 1, grid: true, snap: true }
+      const { objects: nextObjects, ...response } = transform(objects)
+      if (!Array.isArray(nextObjects)) throw new TypeError('Expected a whiteboard object list')
+      if (JSON.stringify(objects) === JSON.stringify(nextObjects)) return { ...response, etag, meta }
+      const nextCanvas = {
+        ...(canvas ?? { id: randomUUID(), type: 'canvas', children: [] }),
+        props: { ...extraProps, objects: nextObjects },
+      }
+      if (index < 0) blocks.unshift(nextCanvas)
+      else blocks[index] = nextCanvas
+      const updated = await commitDocumentEdit(id, blocks, current, meta, current === null ? null : JSON.stringify(current), 'Local API')
+      return { ...response, etag: sceneTag(nextCanvas, meta.pages[id].title), meta: updated }
+    })
+  }
   return {
     directory,
     loadMeta: () => tx(() => readMeta()),
@@ -249,21 +289,20 @@ function createWorkspaceStorage(directory) {
       guard.assertProtectedPreserved(current, blocks)
       return commitDocumentEdit(id, blocks, current, meta, base, author)
     }),
-    appendCanvasMermaid: (id, additions) => tx(async () => {
-      const meta = await readMeta(), page = meta?.pages[id]
-      if (!page || !isLivePage(id, meta.pages) || pageLocks.isProtected(directory, id) || isPrivate(meta.pages, id)) throw notFound()
-      if (page.locked) throw Object.assign(new Error('Page is locked'), { status: 423 })
-      if (!page.canvas || page.database) throw Object.assign(new Error('Page is not a whiteboard'), { status: 400 })
-      const current = await history.readDocument(docFile(id)), blocks = [...(current ?? [])]
-      const index = blocks.findIndex(guard.isCanvas)
-      const canvas = index < 0 ? { id: randomUUID(), type: 'canvas', props: { version: 1, objects: [], grid: true, snap: true }, children: [] } : blocks[index]
-      if (!Array.isArray(canvas.props?.objects) || canvas.props.opaque === true) throw guard.canvasError('a lousa não tem uma cena válida.')
-      const { placeMermaidObjects } = await loadAgentRuntime()
-      const placed = placeMermaidObjects(canvas.props, additions)
-      const nextCanvas = { ...canvas, props: { ...canvas.props, objects: [...canvas.props.objects, ...placed] } }
-      if (index < 0) blocks.unshift(nextCanvas)
-      else blocks[index] = nextCanvas
-      return commitDocumentEdit(id, blocks, current, meta, current === null ? null : JSON.stringify(current), 'Local API')
+    readCanvasScene: (id, { writable = false } = {}) => tx(async () => {
+      const { page, canvas, etag } = await loadCanvas(id, writable)
+      return {
+        objects: canvas?.props.objects ?? [], etag, title: page.title,
+        grid: canvas?.props.grid !== false, snap: canvas?.props.snap !== false,
+      }
+    }),
+    mutateCanvasScene,
+    setCanvasTitle: (id, title, expectedEtag) => tx(async () => {
+      const { meta, page, canvas, etag } = await loadCanvas(id, true)
+      assertSceneTag(expectedEtag, etag)
+      if (page.title === title) return { meta, etag, title }
+      const updated = { ...page, title, updatedAt: Date.now(), updatedBy: 'Local API' }
+      return { meta: await writeMeta(meta, { ...meta, pages: { ...meta.pages, [id]: updated } }), etag: sceneTag(canvas, title), title }
     }),
     listVersions: id => tx(() => history.listVersions(docFile(id), versionDir(id))),
     importVersions: (id, versions) => tx(() => history.importVersions(docFile(id), versionDir(id), versions, { dedupe: !pageLocks.isProtected(directory, id) })),
