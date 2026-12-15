@@ -58,6 +58,7 @@ interface Props {
   readOnly: boolean
   theme: 'light' | 'dark'
   focusId?: string
+  fitOnOpen?: boolean
   onChange(data: CanvasData): void
 }
 
@@ -109,7 +110,7 @@ function readDataFile(file: File): Promise<string> {
   })
 }
 
-export const CanvasBoard = memo(function CanvasBoard({ pageId, title, data, readOnly, theme, focusId, onChange }: Props) {
+export const CanvasBoard = memo(function CanvasBoard({ pageId, title, data, readOnly, theme, focusId, fitOnOpen, onChange }: Props) {
   const { t } = useI18n()
   const rootRef = useRef<HTMLDivElement>(null)
   const sceneRef = useRef<HTMLCanvasElement>(null)
@@ -383,7 +384,7 @@ export const CanvasBoard = memo(function CanvasBoard({ pageId, title, data, read
       if (first && rect.width) {
         const saved = readSavedView(pageId)
         if (focusId) { if (!focusObject(focusId, false)) fitAll(false) }
-        else if (saved) { v.k = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, saved.k)); v.tx = v.w / 2 - saved.cx * v.k; v.ty = v.h / 2 - saved.cy * v.k; viewChanged() }
+        else if (saved && !fitOnOpen) { v.k = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, saved.k)); v.tx = v.w / 2 - saved.cx * v.k; v.ty = v.h / 2 - saved.cy * v.k; viewChanged() }
         else if (objectsRef.current.length) fitAll(false)
         else { v.k = 1; v.tx = v.w / 2; v.ty = v.h / 2; viewChanged() }
       }

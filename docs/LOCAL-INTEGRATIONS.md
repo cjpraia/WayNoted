@@ -55,13 +55,14 @@ Use absolute paths and replace the placeholders. Restart or reload the client se
 Available tools:
 
 - Pages and content: `search_pages`, `get_page`, `get_blocks`, `create_page`, `update_page`, `replace_blocks`, `append_to_page`.
+- Whiteboards: `append_canvas_mermaid`.
 - Row properties: `get_row_properties`, `update_row_properties`.
 - Daily workflow: `list_tasks`, `add_task`, `get_daily_note`, `append_to_daily`.
 - Queries and types: `run_query`, `list_types`.
 
 Before replacing blocks, call `get_blocks` and send its `ETag`. Before editing row properties, call `get_row_properties` and send its `ETag` to `update_row_properties`. Prefer appending text when replacing the whole page is unnecessary.
 
-Properties are identified by ID. Select/status values accept option names or IDs; relations use destination record IDs. Titles, attachments, and calculated values have specific restrictions. Canvas scenes are not exposed as editable MCP data.
+Properties are identified by ID. Select/status values accept option names or IDs; relations use destination record IDs. Titles, attachments, and calculated values have specific restrictions. Use `append_canvas_mermaid` to add a flowchart to an existing whiteboard. `get_blocks` returns a whiteboard summary, and `replace_blocks` protects the scene.
 
 ## HTTP
 
@@ -74,6 +75,7 @@ Properties are identified by ID. Select/status values accept option names or IDs
 | PATCH | `/v1/pages/UUID` | Title, favorite, or trash state |
 | GET / PUT | `/v1/pages/UUID/blocks` | Read / replace blocks |
 | POST | `/v1/pages/UUID/append` | Append content |
+| POST | `/v1/pages/UUID/canvas/mermaid` | Append a Mermaid flowchart to a whiteboard |
 | GET / PATCH | `/v1/pages/UUID/properties` | Read / edit row properties |
 | GET / POST | `/v1/tasks` | List / create tasks |
 | GET | `/v1/daily/DATE` | Daily note (`YYYY-MM-DD` or `today`) |
@@ -82,6 +84,21 @@ Properties are identified by ID. Select/status values accept option names or IDs
 | GET | `/v1/types`, `/v1/events?after=TIMESTAMP` | Types / activity |
 
 Block replacement and property updates require `If-Match` with the previous `ETag`. There is no permanent-deletion endpoint. See `electron/local-api.cjs` and the `local-api*` and `mcp-server` tests for the detailed contract.
+
+### Add a flowchart to a whiteboard
+
+Pass the ID of an existing whiteboard and the Mermaid source. The API adds editable shapes and connectors and preserves existing objects. The same write permissions and approval settings apply as for other content writes.
+
+The importer supports `flowchart` and `graph` with `TB`, `TD`, `BT`, `LR`, or `RL`. Use node IDs with optional labels such as `A[Start]`, `B(Review)`, `C((Done))`, or `D{Ready?}`. Connect nodes with `-->`, `---`, `<-->`, `-.->`, or `==>`, optionally adding an edge label with `-->|Yes|`. The source limit is 10,000 characters, with up to 100 nodes and 200 edges. Unsupported syntax, such as subgraphs, styles, or other Mermaid diagram types, returns `400`.
+
+```bash
+curl --fail-with-body "$WORKSPACE_API_URL/v1/pages/$BOARD_ID/canvas/mermaid" \
+  -H "Authorization: Bearer $WORKSPACE_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"source":"flowchart LR\n  A[Draft] --> B[Review] --> C[Done]"}'
+```
+
+A successful request returns `201` with `pageId`, `objectIds`, and `appended` (the number of objects added). Each request appends a new copy of the flowchart. The server appends to the latest scene when it saves, so this route needs no `If-Match` header.
 
 ## Webhooks
 

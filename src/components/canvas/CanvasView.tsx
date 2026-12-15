@@ -11,7 +11,7 @@ import './canvas.css'
 
 const SAVE_DELAY = 500
 
-type LoadState = { status: 'loading' } | { status: 'ready'; doc: CanvasDocument; key: number } | { status: 'error'; message: string }
+type LoadState = { status: 'loading' } | { status: 'ready'; doc: CanvasDocument; key: number; fitOnOpen: boolean } | { status: 'error'; message: string }
 
 export function CanvasView({ pageId, theme, embedded }: { pageId: string; theme: 'light' | 'dark'; embedded?: boolean }) {
   const { t } = useI18n()
@@ -20,6 +20,7 @@ export function CanvasView({ pageId, theme, embedded }: { pageId: string; theme:
   const [state, setState] = useState<LoadState>({ status: 'loading' })
   const [saveError, setSaveError] = useState<string | null>(null)
   const docRef = useRef<CanvasDocument | null>(null)
+  const loadedPage = useRef<string | null>(null)
   const persistedBase = useRef<string | null>(null)
   const lastSaved = useRef<string | null>(null)
   const pending = useRef<CanvasData | null>(null)
@@ -36,10 +37,12 @@ export function CanvasView({ pageId, theme, embedded }: { pageId: string; theme:
       const blocks = await api.loadDoc(pageId)
       if (!alive) return
       const doc = readCanvasDocument(blocks)
+      const fitOnOpen = loadedPage.current === pageId && docRef.current?.data.objects.length === 0 && doc.data.objects.length > 0
+      loadedPage.current = pageId
       docRef.current = doc
       persistedBase.current = blocks === null ? null : JSON.stringify(blocks)
       lastSaved.current = persistedBase.current
-      setState({ status: 'ready', doc, key: ++loads.current })
+      setState({ status: 'ready', doc, key: ++loads.current, fitOnOpen })
     })().catch(error => { if (alive) setState({ status: 'error', message: error instanceof Error ? error.message : String(error) }) })
     return () => { alive = false }
   }, [pageId, docRevision])
@@ -104,7 +107,7 @@ export function CanvasView({ pageId, theme, embedded }: { pageId: string; theme:
         : <button onClick={() => void flush().catch(() => {})}>{t('Tentar novamente', 'Try again')}</button>}</div>}
       {state.status === 'loading' && <div className="cv-loading" aria-busy="true">{t('Abrindo lousa…', 'Opening whiteboard…')}</div>}
       {state.status === 'error' && <div className="pg-load-error" role="alert"><strong>{t('Não foi possível abrir esta lousa.', 'Could not open this whiteboard.')}</strong><span>{state.message}</span></div>}
-      {state.status === 'ready' && <CanvasBoard key={state.key} pageId={pageId} title={page.title} data={state.doc.data} readOnly={readOnly} theme={theme} focusId={focusId} onChange={onChange} />}
+      {state.status === 'ready' && <CanvasBoard key={state.key} pageId={pageId} title={page.title} data={state.doc.data} readOnly={readOnly} theme={theme} focusId={focusId} fitOnOpen={state.fitOnOpen} onChange={onChange} />}
     </div>
   )
 }

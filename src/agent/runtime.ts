@@ -8,6 +8,7 @@ import { parseQueryText } from '../query/text.ts'
 import { setRegisteredTypes } from '../objecttypes/registry.ts'
 import { valueText } from '../components/database/filterEngine.ts'
 import { addDays, applyDailyTemplateFull, dailyBlocksText, dailyDatabaseSchema, dailyDateProperty, dailyIndex, dailyTitle, defaultDailyTemplate, isISODate, localDay, type DailyLocale } from '../daily/dailyCore.ts'
+export { importMermaidFlowchart, placeMermaidObjects } from '../canvas/mermaidImport.ts'
 import type { Page, Property } from '../types.ts'
 import type { ObjectType } from '../objecttypes/model.ts'
 

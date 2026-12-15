@@ -95,7 +95,7 @@ async function body(req, limit = 16 * 1024 * 1024) {
 function send(res, status, data, headers = {}) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers }); res.end(JSON.stringify(data)) }
 
 // ---------- helpers de conteúdo ----------
-const ERROR_CODES = new Set(['CANVAS_PROTECTED', 'SYNCED_BLOCK_PROTECTED', 'APPROVAL_REJECTED', 'APPROVAL_TIMEOUT', 'SCOPE_REQUIRED', 'REVOKED', 'CLIP_RESOURCE_UNAVAILABLE', 'CLIP_RESOURCE_URL_UNAVAILABLE'])
+const ERROR_CODES = new Set(['CANVAS_PROTECTED', 'CANVAS_FULL', 'INVALID_MERMAID', 'SYNCED_BLOCK_PROTECTED', 'APPROVAL_REJECTED', 'APPROVAL_TIMEOUT', 'SCOPE_REQUIRED', 'REVOKED', 'CLIP_RESOURCE_UNAVAILABLE', 'CLIP_RESOURCE_URL_UNAVAILABLE'])
 const fail = (status, message, code) => { throw Object.assign(new Error(message), { status, ...(code ? { code } : {}) }) }
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const validDay = value => typeof value === 'string' && DATE.test(value) && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value
@@ -396,6 +396,22 @@ async function startLocalApi({ storage: rawStorage, token, onChange, port = 0, a
       const id = parts[2], page = meta.pages[id]
       call.target = page.title || id
       if (parts.length === 3 && req.method === 'GET') { call.action = 'page.read'; return send(res, 200, page) }
+      if (parts.length === 5 && parts[3] === 'canvas' && parts[4] === 'mermaid' && req.method === 'POST') {
+        call.action = 'canvas.mermaid.append'
+        if (!page.canvas || page.database) fail(400, 'Page is not a whiteboard')
+        if (page.locked) fail(423, 'Page is locked')
+        const input = await body(req, 64 * 1024)
+        const { importMermaidFlowchart } = await loadAgentRuntime()
+        const additions = importMermaidFlowchart(input?.source)
+        const connectors = additions.filter(object => object.type === 'connector').length
+        const shapes = additions.length - connectors
+        const summary = locale === 'en-US' ? `Shapes: ${shapes} · Connectors: ${connectors}` : `Formas: ${shapes} · Conexões: ${connectors}`
+        const proposal = [summary, ...input.source.split(/\r\n?|\n/)].map(text => ({ type: 'paragraph', content: inline(text) }))
+        await gate({ kind: 'canvas.mermaid.append', pageId: id, title: page.title, diff: diffBlocks([], proposal) })
+        const next = await storage.appendCanvasMermaid(id, additions)
+        emit({ documentId: id, meta: next })
+        return send(res, 201, { pageId: id, objectIds: additions.map(object => object.id), appended: additions.length })
+      }
       if (parts.length === 4 && parts[3] === 'append' && req.method === 'POST') {
         call.action = 'page.append'
         if (page.database) return send(res, 400, { error: 'Cannot append text to a database' })

@@ -14,14 +14,14 @@ const { privateIds, maskMeta } = require('../electron/agent-privacy.cjs')
 const page = (id, extra = {}) => ({ id, title: 'Página ' + id.slice(0, 4), parentId: null, locked: false, createdAt: 1, updatedAt: 1, order: 0, text: '', props: {}, ...extra })
 const para = text => ({ id: randomUUID(), type: 'paragraph', content: [{ type: 'text', text, styles: {} }], children: [] })
 
-async function harness(fn, { timeoutMs, auto = false, decide = 'approve' } = {}) {
+async function harness(fn, { timeoutMs, auto = false, decide = 'approve', onChange } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "workspace-agent-test-"))
   const store = createWorkspaceStorage(dir), events = []
   let access
   access = createAgentAccess({ directory: dir, testTimeoutMs: timeoutMs, notify: event => { events.push(event); if (event.type === 'pending' && decide) setImmediate(() => access.decide(event.approval.id, decide)) } })
   await access.load()
   const legacy = await access.adoptLegacyToken('legacy-token')
-  const service = await startLocalApi({ storage: store, token: 'legacy-token', access, onChange: () => {} })
+  const service = await startLocalApi({ storage: store, token: 'legacy-token', access, onChange: onChange ?? (() => {}) })
   const call = (token, route, options = {}) => fetch(service.url + route, { ...options, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', ...(options.headers ?? {}) } })
   try { await fn({ dir, store, access, service, call, events, legacy }) } finally { await service.close(); await access.flush(); await fs.rm(dir, { recursive: true, force: true }) }
 }
@@ -182,6 +182,79 @@ test('lousa (U1): o agente não manda para a lixeira uma página com lousa nem a
   const forged = await call(token, `/v1/pages/${id}/append`, { method: 'POST', body: JSON.stringify({ blocks: [{ type: 'canvas', props: {} }] }) })
   assert.equal(forged.status, 409)
 }))
+
+const appendMermaid = (call, token, id, source) => call(token, `/v1/pages/${id}/canvas/mermaid`, { method: 'POST', body: JSON.stringify({ source }) })
+
+test('Mermaid appends native shapes and connectors atomically and emits an updated document', async () => {
+  const notified = []
+  await harness(async ({ call, store, events }) => {
+    const id = randomUUID()
+    await store.saveMeta({ pages: { [id]: page(id, { canvas: { version: 1 } }) }, settings: {} })
+    const note = { id: randomUUID(), type: 'note', x: 20, y: 50, w: 150, h: 200, text: 'nota existente', color: 'yellow' }
+    const board = { id: randomUUID(), type: 'canvas', props: { version: 1, objects: [note], grid: false }, children: [] }
+    const text = para('bloco preservado')
+    await store.saveDoc(id, [text, board])
+    const before = await call('legacy-token', `/v1/pages/${id}/blocks`)
+    const sources = ['flowchart LR; A["Início; agora"] -->|Sim| B{Próximo?}', 'graph TD\n C((Fim))']
+    const responses = await Promise.all(sources.map(source => appendMermaid(call, 'legacy-token', id, source)))
+    assert.deepEqual(responses.map(res => res.status), [201, 201])
+    const results = await Promise.all(responses.map(res => res.json()))
+    assert.deepEqual(results.map(result => result.appended), [3, 1])
+    const [kept, saved] = await store.loadDoc(id)
+    assert.deepEqual(kept, text)
+    assert.equal(saved.id, board.id)
+    assert.equal(saved.props.grid, false)
+    assert.deepEqual(saved.props.objects[0], note)
+    const objects = new Map(saved.props.objects.map(object => [object.id, object]))
+    const [first, second, edge] = results[0].objectIds.map(id => objects.get(id))
+    assert.equal(first.text, 'Início; agora')
+    assert.equal(second.shape, 'diamond')
+    assert.ok(first.y > note.y + note.h)
+    assert.equal(second.y, first.y)
+    assert.ok(second.x > first.x)
+    assert.equal(edge.from.id, first.id)
+    assert.equal(edge.to.id, second.id)
+    assert.equal(edge.label, 'Sim')
+    const [circle] = results[1].objectIds.map(id => objects.get(id))
+    assert.equal(circle.shape, 'ellipse')
+    assert.ok(Math.abs(circle.y - first.y) >= first.h)
+    const proposals = events.filter(event => event.type === 'pending').map(event => event.approval.change)
+    assert.ok(proposals.every(change => change.kind === 'canvas.mermaid.append'))
+    assert.ok(proposals.some(change => change.diff.ops.some(op => op.t === 'add' && op.text === 'Formas: 2 · Conexões: 1')))
+    const after = await call('legacy-token', `/v1/pages/${id}/blocks`)
+    assert.notEqual(after.headers.get('etag'), before.headers.get('etag'))
+    const { results: [, exposed] } = await after.json()
+    assert.equal(exposed.props.opaque, true)
+    assert.equal(exposed.props.objects, 5)
+    assert.ok(notified.some(change => change.documentId === id && change.meta.pages[id].text.includes('Próximo?')))
+  }, { onChange: change => notified.push(change) })
+})
+
+test('Mermaid respects approval, scope, page locks and privacy and rejects invalid syntax', async () => harness(async ({ access, call, store, events }) => {
+  const open = randomUUID(), locked = randomUUID(), plain = randomUUID(), parent = randomUUID(), privateBoard = randomUUID()
+  const canvas = { canvas: { version: 1 } }
+  await store.saveMeta({ pages: {
+    [open]: page(open, canvas), [locked]: page(locked, { ...canvas, locked: true }), [plain]: page(plain),
+    [parent]: page(parent, { aiPrivate: true }), [privateBoard]: page(privateBoard, { ...canvas, parentId: parent }),
+  }, settings: {} })
+  const { token } = await access.createClient({ name: 'Leitor', scopes: ['read'] })
+  const source = 'flowchart TD\n A --> B'
+  for (const [auth, id, input, status, code] of [
+    [token, open, source, 403, 'SCOPE_REQUIRED'], ['legacy-token', locked, source, 423],
+    ['legacy-token', plain, source, 400], ['legacy-token', privateBoard, source, 404],
+    ['legacy-token', open, 'sequenceDiagram\n A->>B: texto', 400, 'INVALID_MERMAID'],
+    ['legacy-token', open, 'flowchart LR\n A -->', 400, 'INVALID_MERMAID'],
+    ['legacy-token', open, 'flowchart LR\n A --> B\n click A doSomething', 400, 'INVALID_MERMAID'],
+    ['legacy-token', open, source, 403, 'APPROVAL_REJECTED'],
+  ]) {
+    const response = await appendMermaid(call, auth, id, input)
+    const result = await response.json()
+    assert.equal(response.status, status, result.error)
+    assert.equal(result.code, code)
+  }
+  assert.equal(events.filter(event => event.type === 'pending').length, 1)
+  assert.equal(await store.loadDoc(open), null)
+}, { decide: 'reject' }))
 
 test('registro de chamadas: quem, o quê, quando e resultado; limpar esvazia', async () => harness(async ({ access, call, store }) => {
   const id = randomUUID(); await store.saveMeta({ pages: { [id]: page(id, { title: 'Alvo' }) }, settings: {} })

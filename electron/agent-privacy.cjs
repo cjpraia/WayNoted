@@ -58,6 +58,7 @@ function guardAiPrivate(storage) {
     loadDoc: async id => { await guardId(id); return storage.loadDoc(id) },
     saveDoc: async (id, ...rest) => { await guardId(id); return storage.saveDoc(id, ...rest) },
     editDocument: async (id, ...rest) => { await guardId(id); return storage.editDocument(id, ...rest) },
+    appendCanvasMermaid: async (id, additions) => { await guardId(id); return storage.appendCanvasMermaid(id, additions) },
     listVersions: async id => { await guardId(id); return storage.listVersions(id) },
     listActivity: async () => { const ids = hiddenOf(await storage.loadMeta()); return ids.size ? (await storage.listActivity()).filter(entry => !ids.has(entry.pageId)) : storage.listActivity() },
   }

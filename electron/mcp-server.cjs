@@ -15,6 +15,7 @@ const TOOLS = [
   tool('add_task', 'Add a task. Without pageId it goes to the daily note of "due" (default: today), creating the note if needed. Needs the user approval unless this client is automatic.', { title: { type: 'string' }, due: { type: 'string', description: 'YYYY-MM-DD' }, pageId: { type: 'string', description: 'Append to this page instead of the daily note' } }, ['title'], false),
   tool('get_daily_note', 'Read the daily note of a date (YYYY-MM-DD or "today"). Returns exists:false when there is none.', { date: { type: 'string' } }, []),
   tool('append_to_daily', 'Append text to the daily note of a date (default today), creating it from the template if needed. Lines like "[ ] task", "- item", "# heading" become blocks.', { date: { type: 'string' }, text: { type: 'string' } }, ['text'], false),
+  tool('append_canvas_mermaid', 'Append a Mermaid flowchart as editable shapes and connectors on an existing whiteboard. Needs user approval unless this client is automatic.', { ...properties, source: { type: 'string', maxLength: 10000, description: 'Mermaid flowchart source' } }, ['pageId', 'source'], false),
   tool('append_to_page', 'Append text to the end of a page without replacing its content (no ETag needed). Lines like "[ ] task", "- item", "# heading" become blocks.', { ...properties, text: { type: 'string' } }, ['pageId', 'text'], false),
   tool('run_query', `Run a live query written in the ${PRODUCT.name} query text language (pt-BR or en-US), e.g. \`lista de tarefas onde vencimento < hoje\` or \`table from all pages where edited >= last 7 days\`.`, { text: { type: 'string' }, limit: { type: 'number' } }, ['text']),
   tool('list_types', 'List the object types (supertags) of this workspace with their fields.', {}, []),
@@ -52,6 +53,7 @@ function createMcpHandler({ baseURL, token, fetcher = fetch }) {
     if (name === 'add_task') { endpoint = '/v1/tasks'; method = 'POST'; body = { title: args.title, ...(args.due ? { due: args.due } : {}), ...(args.pageId ? { pageId: args.pageId } : {}) } }
     if (name === 'get_daily_note') endpoint = '/v1/daily/' + encodeURIComponent(args.date ?? 'today')
     if (name === 'append_to_daily') { endpoint = '/v1/daily/' + encodeURIComponent(args.date ?? 'today') + '/append'; method = 'POST'; body = { text: args.text } }
+    if (name === 'append_canvas_mermaid') { endpoint += '/' + args.pageId + '/canvas/mermaid'; method = 'POST'; body = { source: args.source } }
     if (name === 'append_to_page') { endpoint += '/' + args.pageId + '/append'; method = 'POST'; body = { text: args.text } }
     if (name === 'run_query') { endpoint = '/v1/query'; method = 'POST'; body = { text: args.text, ...(args.limit ? { limit: args.limit } : {}) } }
     if (name === 'list_types') endpoint = '/v1/types'

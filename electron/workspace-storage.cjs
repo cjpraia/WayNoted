@@ -14,6 +14,8 @@ const pageLocks = require('./vault-pages.cjs')
 const vault = require('./vault.cjs')
 const { isPageEncrypted } = require('./encryption.cjs')
 const guard = require('./canvas-guard.cjs')
+const { isPrivate, notFound } = require('./agent-privacy.cjs')
+const { loadAgentRuntime } = require('./agent-runtime.cjs')
 const schema = require('./migrations/index.cjs')
 
 /** Política de histórico: o texto das Configurações (Padrão / Mais longo / Sem limite) vira opções do armazenamento. */
@@ -173,6 +175,14 @@ function createWorkspaceStorage(directory) {
       if (meta?.pages[id] && JSON.stringify(before) !== JSON.stringify(blocks)) await activity([{ pageId: id, pageTitle: pageLocks.publicTitle(directory, id, meta.pages[id]), action: 'content.updated' }], meta.settings)
       return meta ?? undefined
   }
+  async function commitDocumentEdit(id, blocks, current, meta, base, author) {
+    const nextPage = { ...meta.pages[id], ...indexBlocks(blocks, meta.syncedBlocks), updatedAt: Date.now(), updatedBy: author }
+    const { ownedPageBlockChanges } = await ownershipModule
+    const relatedPages = Object.fromEntries(Object.entries(ownedPageBlockChanges(id, current ?? [], blocks, meta.pages)).map(([key, patch]) => [key, { ...meta.pages[key], ...patch }]))
+    await atomicWrite(journalFile, JSON.stringify({ transactionId: randomUUID(), pageId: id, blocks, base, page: nextPage, relatedPages }))
+    await recoverContent()
+    return readMeta()
+  }
   return {
     directory,
     loadMeta: () => tx(() => readMeta()),
@@ -237,12 +247,23 @@ function createWorkspaceStorage(directory) {
       if (!Array.isArray(blocks)) throw new Error('Blocos inválidos')
       if (base !== (current === null ? null : JSON.stringify(current))) throw new Error('DOC_CONFLICT')
       guard.assertProtectedPreserved(current, blocks)
-      const nextPage = { ...meta.pages[id], ...indexBlocks(blocks, meta.syncedBlocks), updatedAt: Date.now(), updatedBy: author }
-      const { ownedPageBlockChanges } = await ownershipModule
-      const relatedPages = Object.fromEntries(Object.entries(ownedPageBlockChanges(id, current ?? [], blocks, meta.pages)).map(([key, patch]) => [key, { ...meta.pages[key], ...patch }]))
-      await atomicWrite(journalFile, JSON.stringify({ transactionId: randomUUID(), pageId: id, blocks, base, page: nextPage, relatedPages }))
-      await recoverContent()
-      return readMeta()
+      return commitDocumentEdit(id, blocks, current, meta, base, author)
+    }),
+    appendCanvasMermaid: (id, additions) => tx(async () => {
+      const meta = await readMeta(), page = meta?.pages[id]
+      if (!page || !isLivePage(id, meta.pages) || pageLocks.isProtected(directory, id) || isPrivate(meta.pages, id)) throw notFound()
+      if (page.locked) throw Object.assign(new Error('Page is locked'), { status: 423 })
+      if (!page.canvas || page.database) throw Object.assign(new Error('Page is not a whiteboard'), { status: 400 })
+      const current = await history.readDocument(docFile(id)), blocks = [...(current ?? [])]
+      const index = blocks.findIndex(guard.isCanvas)
+      const canvas = index < 0 ? { id: randomUUID(), type: 'canvas', props: { version: 1, objects: [], grid: true, snap: true }, children: [] } : blocks[index]
+      if (!Array.isArray(canvas.props?.objects) || canvas.props.opaque === true) throw guard.canvasError('a lousa não tem uma cena válida.')
+      const { placeMermaidObjects } = await loadAgentRuntime()
+      const placed = placeMermaidObjects(canvas.props, additions)
+      const nextCanvas = { ...canvas, props: { ...canvas.props, objects: [...canvas.props.objects, ...placed] } }
+      if (index < 0) blocks.unshift(nextCanvas)
+      else blocks[index] = nextCanvas
+      return commitDocumentEdit(id, blocks, current, meta, current === null ? null : JSON.stringify(current), 'Local API')
     }),
     listVersions: id => tx(() => history.listVersions(docFile(id), versionDir(id))),
     importVersions: (id, versions) => tx(() => history.importVersions(docFile(id), versionDir(id), versions, { dedupe: !pageLocks.isProtected(directory, id) })),
