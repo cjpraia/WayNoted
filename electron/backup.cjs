@@ -2,10 +2,13 @@ const PRODUCT = require('../shared/product.json')
 const COMPAT = require('../shared/compatibility.cjs')
 // Backup do espaço FORA da pasta de dados (docs/DEVELOPMENT.md F3).
 // Cada cópia é uma pasta `<raiz>/<espaço>/<AAAAMMDDThhmmssmmmZ>-<tipo>/` com `manifest.json` + `files/…`.
-// Copia os arquivos exatamente como estão em disco: num espaço com senha eles já são texto cifrado
+// Preserva os bytes dos arquivos em snapshots independentes: num espaço com senha eles já são texto cifrado
 // (AES-256-GCM, chave do espaço) e o backup NUNCA grava texto claro; arquivos sem cifra num espaço
 // com senha são selados com a chave do espaço antes de gravar. Sem Electron aqui: tudo testável.
 const fs = require('node:fs/promises')
+const { COPYFILE_EXCL, COPYFILE_FICLONE_FORCE } = require('node:fs').constants
+const { execFile } = require('node:child_process')
+const { promisify } = require('node:util')
 const path = require('node:path')
 const os = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
@@ -123,6 +126,57 @@ async function assertSpace(destRoot, needed) {
 
 /* ------------------------------ criação ------------------------------ */
 
+// Clones copy-on-write (APFS, entre outros) mantêm inodes independentes sem duplicar
+// os blocos que não mudaram. Não recorrer a hard links: o backup continua independente
+// dos dados ativos e pode ser apagado/restaurado no formato antigo.
+const MIN_CLONE_BYTES = 64 * 1024
+const CLONE_UNSUPPORTED = new Set(['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL'])
+
+async function copyWithClone(source, target, mode) {
+  if (!mode.macCp) {
+    try { return await fs.copyFile(source, target, COPYFILE_EXCL | COPYFILE_FICLONE_FORCE) }
+    catch (error) {
+      if (process.platform !== 'darwin' || error.code !== 'ENOSYS') throw error
+      // Algumas versões de libuv não oferecem FICLONE_FORCE no macOS.
+      mode.macCp = true
+    }
+  }
+  // O cp do macOS tenta clonefile(2); em volumes sem clone, faz a cópia normal.
+  // Sem shell e sem sobrescrever. O arquivo fica em um diretório privado.
+  const [src, dir] = await Promise.all([fs.lstat(source), fs.stat(path.dirname(target))])
+  if (!src.isFile() || src.dev !== dir.dev) throw Object.assign(new Error('Clone indisponível'), { code: 'EXDEV' })
+  try { await promisify(execFile)('/bin/cp', ['-c', '-n', source, target]) }
+  catch (error) {
+    // cp pode ter deixado um arquivo parcial num volume sem suporte a clone.
+    await fs.rm(target, { force: true })
+    if (typeof error.code !== 'number') throw error
+    // Voltar à gravação normal (com checagem de espaço e os bytes já capturados).
+    throw Object.assign(new Error('Clone indisponível', { cause: error }), { code: 'ENOTSUP' })
+  }
+}
+
+async function cloneSnapshotFile(source, target, entry, mode) {
+  try {
+    await copyWithClone(source, target, mode)
+  } catch (error) {
+    if (CLONE_UNSUPPORTED.has(error.code)) return 'unsupported'
+    if (['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) return 'fallback'
+    throw error
+  }
+  const handle = await fs.open(target, 'r+')
+  let matches
+  try {
+    await handle.chmod(0o600)
+    const cloned = await handle.readFile()
+    matches = cloned.length === entry.size && sha256(cloned) === entry.sha256
+    if (matches) await handle.sync()
+  } finally { await handle.close() }
+  if (matches) return 'cloned'
+  // O arquivo de origem mudou entre a leitura e o clone. Gravar os bytes já capturados.
+  await fs.rm(target)
+  return 'fallback'
+}
+
 /**
  * @param {object} o
  * @param {string} o.dataDir pasta de dados do espaço
@@ -156,14 +210,34 @@ async function createBackup(o) {
       total += data.length
       buffers.push([rel, data])
     }
-    await assertSpace(destRoot, total)
+    const cloned = new Set()
+    let bytesToWrite = total
+    // Nunca clonar dados ativos de um cofre: a captura em memória passa pela cifra,
+    // enquanto a origem pode mudar para texto claro entre a leitura e o clone.
+    if (!vault.enabled) {
+      const mode = { macCp: false }
+      for (const [rel, data] of buffers) {
+        if (data.length < MIN_CLONE_BYTES) continue
+        const target = path.join(tmp, 'files', ...rel.split('/'))
+        await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+        const result = await cloneSnapshotFile(path.join(dataDir, rel), target, entries[rel], mode)
+        if (result === 'unsupported') break
+        if (result === 'cloned') {
+          cloned.add(rel)
+          bytesToWrite -= data.length
+        }
+      }
+    }
+    await assertSpace(destRoot, bytesToWrite)
     let done = 0
     for (const [rel, data] of buffers) {
       failAt?.('copy', done)
-      const target = path.join(tmp, 'files', ...rel.split('/'))
-      await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
-      const handle = await fs.open(target, 'wx', 0o600)
-      try { await handle.writeFile(data); await handle.sync() } finally { await handle.close() }
+      if (!cloned.has(rel)) {
+        const target = path.join(tmp, 'files', ...rel.split('/'))
+        await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+        const handle = await fs.open(target, 'wx', 0o600)
+        try { await handle.writeFile(data); await handle.sync() } finally { await handle.close() }
+      }
       done++
       onProgress?.(done, buffers.length)
     }

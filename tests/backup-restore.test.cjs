@@ -41,6 +41,87 @@ test('cria backup com manifest, hashes, esquema, sem copiar a pasta backups/ e v
   } finally { s.cleanup() }
 })
 
+test('arquivos grandes são clonados sem ligar o backup a alterações ou remoções da origem', async t => {
+  const s = sandbox()
+  try {
+    const original = JSON.stringify({ screenshot: 'a'.repeat(128 * 1024) })
+    s.write('docs/a.json', original)
+    const fsPromises = require('node:fs/promises')
+    const copy = fsPromises.copyFile
+    const flags = fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE
+    const clone = t.mock.method(fsPromises, 'copyFile', (from, to, actualFlags) => {
+      assert.equal(actualFlags, flags)
+      return copy(from, to, fs.constants.COPYFILE_EXCL)
+    })
+    const first = await backup.createBackup({ ...base(s), now: Date.UTC(2026, 0, 1) })
+    const second = await backup.createBackup({ ...base(s), now: Date.UTC(2026, 0, 2) })
+    assert.equal(clone.mock.callCount(), 2)
+    s.write('docs/a.json', '{"editado":true}')
+    const secondDoc = path.join(second.path, 'files/docs/a.json')
+    assert.equal(fs.statSync(secondDoc).mode & 0o777, 0o600)
+    await backup.applyRetention(s.destRoot, 'default', { daily: 1, weekly: 0, monthly: 0 })
+    assert.ok(!fs.existsSync(first.path))
+    assert.equal(fs.readFileSync(secondDoc, 'utf8'), original)
+    assert.ok((await backup.verifyBackup(second.path)).ok)
+    await backup.restoreFiles({ ...base(s), setDir: second.path, include: rel => rel === 'docs/a.json' })
+    assert.equal(fs.readFileSync(path.join(s.dataDir, 'docs/a.json'), 'utf8'), original)
+  } finally { s.cleanup() }
+})
+
+test('backup continua correto em sistema sem clone, ou se a origem mudar durante a cópia', async t => {
+  const s = sandbox()
+  try {
+    const original = 'a'.repeat(128 * 1024)
+    s.write('docs/a.json', original)
+    const fsPromises = require('node:fs/promises')
+    const copy = fsPromises.copyFile
+    let supported = false
+    const clone = t.mock.method(fsPromises, 'copyFile', async (from, to) => {
+      if (!supported) throw Object.assign(new Error('sem clone'), { code: 'ENOTSUP' })
+      s.write('docs/a.json', 'b'.repeat(original.length))
+      await copy(from, to, fs.constants.COPYFILE_EXCL)
+    })
+    for (let day = 1; day <= 2; day++) {
+      supported = day === 2
+      const made = await backup.createBackup({ ...base(s), now: Date.UTC(2026, 0, day) })
+      assert.equal(fs.readFileSync(path.join(made.path, 'files/docs/a.json'), 'utf8'), original)
+      assert.ok((await backup.verifyBackup(made.path)).ok)
+    }
+    assert.equal(clone.mock.callCount(), 2)
+  } finally { s.cleanup() }
+})
+
+test('macOS usa o clone nativo quando o Node não implementa FICLONE_FORCE', { skip: process.platform !== 'darwin' }, async t => {
+  const s = sandbox()
+  try {
+    const original = 'x'.repeat(128 * 1024)
+    s.write('docs/a.json', original)
+    const io = require('node:fs/promises')
+    const open = io.open
+    t.mock.method(io, 'copyFile', () => { throw Object.assign(new Error('sem clone via Node'), { code: 'ENOSYS' }) })
+    t.mock.method(io, 'open', (file, flags, ...args) => {
+      assert.ok(!(flags === 'wx' && file.endsWith('/files/docs/a.json')), 'arquivo grande usa o caminho nativo')
+      return open(file, flags, ...args)
+    })
+    const made = await backup.createBackup({ ...base(s) })
+    assert.equal(fs.readFileSync(path.join(made.path, 'files/docs/a.json'), 'utf8'), original)
+    assert.ok((await backup.verifyBackup(made.path)).ok)
+  } finally { s.cleanup() }
+})
+
+test('cofre nunca tenta clonar arquivos ativos, mesmo quando grandes', async t => {
+  const s = sandbox()
+  try {
+    s.write('docs/a.json', 'segredo'.repeat(32 * 1024))
+    const clone = t.mock.method(require('node:fs/promises'), 'copyFile', () => { throw new Error('clone indevido') })
+    const made = await backup.createBackup({ ...base(s), vault: { enabled: true, key: randomBytes(32) } })
+    assert.equal(clone.mock.callCount(), 0)
+    assert.ok(made.manifest.files['docs/a.json'].sealed)
+    assert.ok(!fs.readFileSync(path.join(made.path, 'files/docs/a.json')).includes(Buffer.from('segredo')))
+    assert.ok((await backup.verifyBackup(made.path)).ok)
+  } finally { s.cleanup() }
+})
+
 test('backup corrompido é detectado e nunca restaurado', async () => {
   const s = sandbox()
   try {
