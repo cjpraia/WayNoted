@@ -489,6 +489,7 @@ async function updateAndRestart() {
 
   const windows = new Map()
   let transfer
+  let result
   function progress(phase) {
     updatePhase = phase
     buildMenu()
@@ -499,7 +500,7 @@ async function updateAndRestart() {
     progress('building')
     await localUpdate.checkTools(updateConfig)
     const launchEnv = localUpdate.launchEnvironment(updateConfig, process.env)
-    const result = await localUpdate.prepare(updateConfig, TEST_BUILD, launchEnv)
+    result = await localUpdate.prepare(updateConfig, TEST_BUILD, launchEnv)
 
     progress('saving')
     for (const win of BrowserWindow.getAllWindows()) {
@@ -531,6 +532,7 @@ async function updateAndRestart() {
     updatePhase = 'restarting'
     const restartWatchdog = setTimeout(() => {
       transfer.child.kill()
+      try { localUpdate.discard(updateConfig, result) } catch (error) { console.error(error) }
       quitRequested = false
       for (const [win, enabled] of windows) if (!win.isDestroyed()) win.setEnabled(enabled)
       progress(null)
@@ -540,6 +542,9 @@ async function updateAndRestart() {
     app.quit()
   } catch (error) {
     transfer?.child.kill()
+    if (result) {
+      try { localUpdate.discard(updateConfig, result) } catch (cleanupError) { console.error(cleanupError) }
+    }
     for (const [win, enabled] of windows) if (!win.isDestroyed()) win.setEnabled(enabled)
     progress(null)
     sendCommand('local-update-failed')

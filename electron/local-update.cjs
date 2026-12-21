@@ -1,10 +1,11 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const { spawn, execFile } = require('node:child_process')
+const { spawn, execFile, execFileSync } = require('node:child_process')
 const { promisify } = require('node:util')
 const { setTimeout: delay } = require('node:timers/promises')
 const { randomUUID } = require('node:crypto')
 const run = promisify(execFile)
+const retention = require.main === module ? null : require('./build-retention.cjs')
 
 function configuration(app, env) {
   if (process.platform !== 'darwin' || process.arch !== 'arm64' || !app.isPackaged) return null
@@ -17,7 +18,8 @@ function configuration(app, env) {
     const build = path.join(checkout, 'build', 'local-update.mjs')
     if (!fs.statSync(build).isFile() || fs.realpathSync(build) !== build ||
         !fs.statSync(path.join(checkout, 'node_modules')).isDirectory()) return null
-    return { checkout, node, npm, build }
+    const root = fs.realpathSync(env.WORKSPACE_BUILD_ROOT || checkout)
+    return { checkout, root, node, npm, build }
   } catch { return null }
 }
 
@@ -33,6 +35,7 @@ function start(command, args, options) {
 function launchEnvironment(config, source) {
   const env = {
     PATH: [path.dirname(config.node), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+    WORKSPACE_BUILD_ROOT: config.root || config.checkout,
     WORKSPACE_UPDATE_CHECKOUT: config.checkout,
     WORKSPACE_UPDATE_NODE: config.node,
     WORKSPACE_UPDATE_NPM: config.npm,
@@ -56,10 +59,11 @@ async function checkTools(config) {
 }
 
 async function prepare(config, test, launchEnv) {
-  const logRoot = path.join(config.checkout, '.artifacts')
+  const logRoot = path.join(config.root || config.checkout, '.artifacts')
   fs.mkdirSync(logRoot, { recursive: true, mode: 0o700 })
   if (fs.realpathSync(logRoot) !== logRoot) throw new Error('Invalid build output directory.')
   const directory = fs.mkdtempSync(path.join(logRoot, 'update-'))
+  retention.begin(directory)
   const log = path.join(directory, 'update.log')
   const fd = fs.openSync(log, 'wx', 0o600)
   try {
@@ -81,7 +85,7 @@ function prepareHandoff(result, profile, config) {
   const token = randomUUID()
   const args = {
     pid: process.pid, profile, bundle: result.bundle, token,
-    locale: config.locale, context: config.launchEnv,
+    locale: config.locale, context: config.launchEnv, retentionLock: true,
   }
   const transfer = path.join(result.directory, 'handoff.json')
   fs.writeFileSync(transfer, JSON.stringify(args), { flag: 'wx', mode: 0o600 })
@@ -89,10 +93,18 @@ function prepareHandoff(result, profile, config) {
   const supervisor = path.join(result.directory, 'supervisor.cjs')
   fs.writeFileSync(supervisor, fs.readFileSync(__filename), { flag: 'wx', mode: 0o600 })
   const log = fs.openSync(result.log, 'a')
+  let lock
   try {
-    const startOptions = { detached: true, stdio: ['ignore', log, log] }
+    const root = config.root || config.checkout
+    lock = retention.acquire(root)
+    retention.assertReplaceable(root, path.resolve(process.execPath, '../../..'))
+    // Keep the lock held by the detached supervisor until it sees startup confirmed.
+    const startOptions = { detached: true, stdio: ['ignore', log, log, lock] }
     return { ...start(config.node, [supervisor, transfer], startOptions), token }
-  } finally { fs.closeSync(log) }
+  } finally {
+    if (lock !== undefined) fs.closeSync(lock)
+    fs.closeSync(log)
+  }
 }
 
 function acknowledgeStartup(profile, executable, env = process.env) {
@@ -105,6 +117,19 @@ function acknowledgeStartup(profile, executable, env = process.env) {
     const transfer = JSON.parse(fs.readFileSync(path.join(directory, 'handoff.json'), 'utf8'))
     const executableDir = path.join(transfer.bundle, 'Contents', 'MacOS')
     if (token !== transfer.token || profile !== transfer.profile || path.dirname(executable) !== executableDir) return false
+    if (readToken(path.join(directory, 'quit'), token)) {
+      try {
+        const context = transfer.context
+        const root = fs.realpathSync(context.WORKSPACE_BUILD_ROOT || context.WORKSPACE_UPDATE_CHECKOUT)
+        if (transfer.retentionLock) {
+          retention.retain(root, transfer.bundle)
+        } else {
+          // A running build from before retention still launches its original supervisor.
+          const helper = path.join(context.WORKSPACE_UPDATE_CHECKOUT, 'electron', 'build-retention.cjs')
+          execFileSync(context.WORKSPACE_UPDATE_NODE, [helper, root, transfer.bundle], { stdio: 'inherit' })
+        }
+      } catch (error) { console.error('Could not clean up previous builds:', error) }
+    }
     fs.writeFileSync(path.join(directory, 'ready'), token, { flag: 'wx', mode: 0o600 })
     return true
   } catch (error) { console.error(error); return false }
@@ -113,28 +138,37 @@ function acknowledgeStartup(profile, executable, env = process.env) {
 function pidExists(pid) {
   try { process.kill(pid, 0); return true } catch (error) { if (error.code === 'ESRCH') return false; throw error }
 }
+function readToken(file, token) {
+  try { return fs.readFileSync(file, 'utf8') === token }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error }
+}
 async function supervise(transfer) {
   const directory = path.dirname(transfer)
   const { pid, profile, bundle, token, locale, context } = JSON.parse(fs.readFileSync(transfer, 'utf8'))
-  const match = file => {
-    try { return fs.readFileSync(path.join(directory, file), 'utf8') === token }
-    catch (error) { if (error.code === 'ENOENT') return false; throw error }
-  }
+  const match = file => readToken(path.join(directory, file), token)
   const deadline = Date.now() + 30000
   while (pidExists(pid) && Date.now() < deadline) await delay(125)
   if (pidExists(pid) || !match('quit')) return
+  let opened = false
   try {
     const args = ['-n', bundle]
     for (const [name, value] of Object.entries({
       ...context, WORKSPACE_USER_DATA: profile, WORKSPACE_UPDATE_RESULT: directory, WORKSPACE_UPDATE_TOKEN: token,
     })) args.push('--env', name + '=' + value)
     await run('/usr/bin/open', args)
+    opened = true
     const startupDeadline = Date.now() + 60000
     while (!match('ready') && Date.now() < startupDeadline) await delay(250)
     if (!match('ready')) throw new Error('Updated app did not confirm startup.')
   } catch (error) {
     console.error(error)
-    // A newer bundle may already have migrated the profile. Leave both bundles intact.
+    if (!opened) {
+      try {
+        const root = context.WORKSPACE_BUILD_ROOT || context.WORKSPACE_UPDATE_CHECKOUT
+        const helper = path.join(context.WORKSPACE_UPDATE_CHECKOUT, 'electron', 'build-retention.cjs')
+        await run(context.WORKSPACE_UPDATE_NODE, [helper, root, bundle, 'discard'])
+      } catch (cleanupError) { console.error(cleanupError) }
+    }
     const message = locale === 'pt-BR'
       ? 'O WayNoted atualizado não confirmou a abertura. O pacote anterior foi preservado. Consulte update.log em:'
       : 'The updated WayNoted did not confirm startup. The previous bundle was kept. See update.log in:'
@@ -143,4 +177,5 @@ async function supervise(transfer) {
 }
 
 module.exports = { configuration, launchEnvironment, checkTools, prepare, prepareHandoff, acknowledgeStartup }
+if (retention) module.exports.discard = (config, result) => retention.discard(config.root || config.checkout, result.bundle)
 if (require.main === module) supervise(process.argv[2]).catch(error => { console.error(error); process.exitCode = 1 })

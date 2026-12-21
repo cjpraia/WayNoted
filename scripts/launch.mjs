@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import PRODUCT from '../shared/product.json' with { type: 'json' }
 import brand from '../electron/brand.cjs'
+import retention from '../electron/build-retention.cjs'
 
 const root = fs.realpathSync(fileURLToPath(new URL('..', import.meta.url)))
 const run = (command, args, options = {}) => spawnSync(command, args, { cwd: root, encoding: 'utf8', ...options })
@@ -31,8 +32,7 @@ if (test && (!override || !fs.realpathSync(override).startsWith(artifacts + path
 }
 const profile = () => path.resolve(override || brand.userDataPath(appData))
 const bundleId = PRODUCT.bundleId + (test ? '.test' : '')
-const appName = PRODUCT.executable + '.app'
-const bundlePath = (source, testBuild = test) => path.join(source, testBuild ? 'release-test' : 'release', 'Desktop-darwin-arm64', appName)
+const bundlePath = source => retention.bundlePath(source, test)
 const localBundle = bundlePath(root)
 const insideProject = bundle => bundle === localBundle || bundle.startsWith(artifacts + path.sep)
 const bundleIdentity = bundle => checked('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', path.join(bundle, 'Contents', 'Info.plist')])
@@ -59,7 +59,9 @@ function runningForProfile() {
 function directory(prefix) {
   fs.mkdirSync(artifacts, { recursive: true, mode: 0o700 })
   if (fs.realpathSync(artifacts) !== artifacts) throw new Error('Invalid build output directory.')
-  return fs.mkdtempSync(path.join(artifacts, prefix))
+  const location = fs.mkdtempSync(path.join(artifacts, prefix))
+  retention.begin(location)
+  return location
 }
 
 function sameDependencies(source) {
@@ -95,21 +97,13 @@ function buildLocal(npm) {
   return { bundle, commit: checked('/usr/bin/git', ['rev-parse', 'HEAD']), checkout: root }
 }
 
-function latestLocalBuild() {
-  const receipts = (fs.existsSync(artifacts) ? fs.readdirSync(artifacts, { withFileTypes: true }) : [])
-    .filter(entry => entry.isDirectory())
-    .map(entry => path.join(artifacts, entry.name, 'bundle'))
-    .map(file => ({ file, time: fs.lstatSync(file, { throwIfNoEntry: false }) }))
-    .filter(entry => entry.time?.isFile())
-    .sort((a, b) => b.time.mtimeMs - a.time.mtimeMs)
-  for (const { file } of receipts) {
+function latestBuild() {
+  for (const { bundle, checkout } of retention.latest(root, test, 'arm64')) {
     try {
-      const expected = bundlePath(path.join(path.dirname(file), 'source'))
-      const bundle = fs.realpathSync(fs.readFileSync(file, 'utf8').trim())
-      if (bundle !== expected || bundleIdentity(bundle) !== bundleId) continue
+      if (bundleIdentity(bundle) !== bundleId) continue
       checked('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle])
-      return { bundle, checkout: root }
-    } catch { /* Skip missing or invalid packages and try the previous receipt. */ }
+      return { bundle, checkout }
+    } catch { /* Skip missing or invalid packages. */ }
   }
   throw new Error('Nenhuma compilação local disponível. Rode o waynoted-build.command primeiro.')
 }
@@ -123,45 +117,55 @@ async function waitForSafeClose(active) {
     if (stillRunning.pid !== active.pid) throw new Error('O WayNoted foi reaberto durante a espera. / WayNoted reopened while waiting.')
     await delay(100)
   }
-  throw new Error('O app continua aberto. A compilação ficou preservada. / The app is still open. The build was kept.')
+  throw new Error('O app continua aberto. Encerre o WayNoted antes de tentar novamente. / Quit WayNoted before trying again.')
 }
 
 async function launch() {
   const active = runningForProfile()
-  const built = openBuilt ? latestLocalBuild() : null
+  const built = openBuilt ? latestBuild() : null
   if (active && openBuilt && active.bundle !== built.bundle) {
     throw new Error('Feche a versão aberta do WayNoted com ⌘Q e clique no atalho de novo.')
   }
   if (active && !remote && !rebuild) {
     checked('/usr/bin/open', ['-a', active.bundle])
+    if (built) retention.retain(root, active.bundle)
     return
   }
   if (active && rebuild) {
     throw new Error('O WayNoted já está aberto. Use Visualizar → Recompilar e reiniciar WayNoted. / WayNoted is already open. Use the View menu.')
   }
+  retention.assertReplaceable(root, active?.bundle)
   const npm = fs.realpathSync(checked('/usr/bin/which', ['npm']))
   const result = built ?? (remote ? buildRemote(npm) : buildLocal(npm))
-  checked('/usr/bin/codesign', ['--verify', '--deep', '--strict', result.bundle])
-  if (bundleIdentity(result.bundle) !== bundleId) throw new Error('Incorrect bundle identity.')
+  try {
+    checked('/usr/bin/codesign', ['--verify', '--deep', '--strict', result.bundle])
+    if (bundleIdentity(result.bundle) !== bundleId) throw new Error('Incorrect bundle identity.')
 
-  const current = runningForProfile()
-  if (current && !remote) {
-    if (rebuild) throw new Error('O WayNoted abriu durante a compilação. Use o menu Visualizar. / WayNoted opened during the build. Use the View menu.')
-    checked('/usr/bin/open', ['-a', current.bundle])
-    return
-  }
-  if (current) await waitForSafeClose(current)
+    const current = runningForProfile()
+    if (current && !remote) {
+      if (rebuild) throw new Error('O WayNoted abriu durante a compilação. Use o menu Visualizar. / WayNoted opened during the build. Use the View menu.')
+      if (!built && current.bundle !== result.bundle) retention.discard(root, result.bundle)
+      checked('/usr/bin/open', ['-a', current.bundle])
+      return
+    }
+    if (current) await waitForSafeClose(current)
 
-  const launchEnv = {
-    WORKSPACE_UPDATE_CHECKOUT: result.checkout,
-    WORKSPACE_UPDATE_NODE: process.execPath,
-    WORKSPACE_UPDATE_NPM: npm,
+    const launchEnv = {
+      WORKSPACE_BUILD_ROOT: root,
+      WORKSPACE_UPDATE_CHECKOUT: result.checkout,
+      WORKSPACE_UPDATE_NODE: process.execPath,
+      WORKSPACE_UPDATE_NPM: npm,
+    }
+    for (const key of ['WORKSPACE_SIGN_IDENTITY', 'WORKSPACE_HARDENED_RUNTIME', 'WORKSPACE_USER_DATA']) {
+      if (process.env[key]) launchEnv[key] = process.env[key]
+    }
+    const args = Object.entries(launchEnv).flatMap(([key, value]) => ['--env', key + '=' + value])
+    retention.assertReplaceable(root, result.bundle)
+    checked('/usr/bin/open', ['-n', result.bundle, ...args])
+  } catch (error) {
+    if (!built) retention.discard(root, result.bundle)
+    throw error
   }
-  for (const key of ['WORKSPACE_SIGN_IDENTITY', 'WORKSPACE_HARDENED_RUNTIME', 'WORKSPACE_USER_DATA']) {
-    if (process.env[key]) launchEnv[key] = process.env[key]
-  }
-  const args = Object.entries(launchEnv).flatMap(([key, value]) => ['--env', key + '=' + value])
-  checked('/usr/bin/open', ['-n', result.bundle, ...args])
   let opened
   for (let i = 0; i < 180; i++) {
     opened = runningForProfile()
@@ -173,8 +177,10 @@ async function launch() {
     opened = runningForProfile()
   }
   if (opened?.bundle !== result.bundle) throw new Error('A nova instância não confirmou a abertura. / The new instance did not confirm startup.')
+  retention.retain(root, result.bundle)
   const version = checked('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path.join(result.bundle, 'Contents', 'Info.plist')])
   console.log(`WayNoted ${version} · ${result.commit ? result.commit.slice(0, 8) + ' · ' : ''}${result.bundle}`)
 }
 
-launch().catch(error => { console.error(error.message); process.exitCode = 1 })
+const lock = retention.acquire(root)
+launch().catch(error => { console.error(error.message); process.exitCode = 1 }).finally(() => fs.closeSync(lock))

@@ -34,7 +34,7 @@ npm run dist:win   # x64 Setup executable
 # npm run dist:win:arm64  # ARM64 Setup executable
 ```
 
-To rebuild and launch the app, run `./scripts/launch.command`. The bundle is created at `release/Desktop-darwin-arm64/Desktop.app`. `npm run dev:web` runs only the interface, without native integrations. See [Distribution](docs/DISTRIBUTION.md) for signing and release limitations.
+To rebuild and launch the app, run `./scripts/launch.command`. The launcher builds under `.artifacts`; `npm run dist` writes to `release/Desktop-darwin-arm64/Desktop.app`. `npm run dev:web` runs only the interface, without native integrations. See [Distribution](docs/DISTRIBUTION.md) for signing and release limitations.
 
 ## Documentation
 

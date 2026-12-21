@@ -5,13 +5,13 @@ import fs from 'node:fs'
 import PRODUCT from '../shared/product.json' with { type: 'json' }
 import COMPAT from '../shared/compatibility.mjs'
 import { captureSourceBuild, sourceStampFile, verifiedBuildInfo } from './source-build-info.mjs'
+import retention from '../electron/build-retention.cjs'
 
 const readStamp = root => {
   try { return JSON.parse(fs.readFileSync(path.join(root, 'dist', sourceStampFile), 'utf8')) }
   catch { return null }
 }
 const test = process.argv.includes('--test')
-const out = test ? 'release-test' : 'release'
 const argument = name => process.argv.find(value => value.startsWith(`--${name}=`))?.split('=')[1]
 const platform = argument('platform') || process.platform
 const arch = argument('arch') || process.arch
@@ -31,6 +31,9 @@ if (platform === 'win32') {
     extraResources: [{ from: nativeFile, to: 'workspace-native.exe' }, { from: path.join(nativeDirectory, 'bin'), to: 'bin' }, { from: path.join(nativeDirectory, 'native-licenses'), to: 'native-licenses' }],
   } })
 } else {
+const lock = retention.acquire(process.cwd())
+const stage = fs.mkdtempSync(path.join(process.cwd(), '.artifacts', 'package-'))
+try {
 const sourceBeforeCopy = captureSourceBuild(process.cwd())
 const paths = await packager({
   dir: '.', name: PRODUCT.executable, executableName: PRODUCT.executable,
@@ -44,7 +47,7 @@ const paths = await packager({
       ...metadata, workspaceBuildInfo, ...(test ? { workspaceTestBuild: true } : {}),
     }, null, 2))
   }],
-  platform, arch, out, overwrite: true, icon: platform === 'win32' ? 'build/icon.ico' : 'build/icon.icns', prune: false,
+  platform, arch, out: stage, overwrite: true, icon: platform === 'win32' ? 'build/icon.ico' : 'build/icon.icns', prune: false,
   ...(platform === 'darwin' ? { appBundleId: PRODUCT.bundleId + (test ? '.test' : ''), extendInfo: 'build/app-info.plist' } : {}),
   protocols: [{ name: PRODUCT.name, schemes: [PRODUCT.protocol, COMPAT.previousProtocol, ...(PRODUCT.protocolAliases ?? [])] }],
   extraResource: [nativeFile, ...(platform === 'win32' ? [path.join(nativeDirectory, 'bin'), path.join(nativeDirectory, 'native-licenses')] : ['build/bin'])],
@@ -67,5 +70,10 @@ for (const directory of paths) {
   }
   for (const key of ['CFBundleName', 'CFBundleDisplayName']) execFileSync('plutil', ['-replace', key, '-string', PRODUCT.name, plist])
   execFileSync(process.execPath, ['build/sign-app.mjs', app], { stdio: 'inherit', env: { ...process.env, ...(test ? { WORKSPACE_ALLOW_TEST_BUNDLE: '1' } : {}) } })
+  retention.install(process.cwd(), app, retention.bundlePath(process.cwd(), test, arch), path.join(stage, 'previous.app'))
+}
+} finally {
+  fs.closeSync(lock)
+  fs.rmSync(stage, { recursive: true, force: true })
 }
 }

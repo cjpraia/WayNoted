@@ -14,7 +14,7 @@ npm run dist
 
 On Windows, run `npm run build:native` before testing native integrations in development. Use `npm run dist:win` for x64 or `npm run dist:win:arm64` for ARM64 on a Windows build host. Cross-packaging Windows from macOS is deliberately rejected.
 
-`npm run dev:web` runs only the interface on port 5310; it does not replace Electron when validating storage and native integrations. `./scripts/launch.command` rebuilds and opens the app. The bundle is created at `release/Desktop-darwin-arm64/Desktop.app`; see [Distribution](DISTRIBUTION.md) for signing.
+`npm run dev:web` runs only the interface on port 5310; it does not replace Electron when validating storage and native integrations. `./scripts/launch.command` rebuilds under `.artifacts` and opens the app. Use `npm run dist` to package the app at `release/Desktop-darwin-arm64/Desktop.app`. See [Distribution](DISTRIBUTION.md) for signing.
 
 ## Structure
 

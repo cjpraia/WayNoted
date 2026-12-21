@@ -10,6 +10,8 @@ npm run dist
 
 This configures product identity, builds the interface, Swift helper, and agent runtime, packages Electron, and verifies the signature. The output is `release/Desktop-darwin-arm64/Desktop.app`, with the public display name from `shared/product.json`.
 
+The macOS checkout retains one build across the launcher, local updates, and `npm run dist` / `npm run dist:test`. Standalone packaging removes old bundles after signing succeeds. The launcher and local updater remove old bundles after the replacement starts. A running bundle stays in place until it exits and a later launch or build can remove it. Quit the app before running standalone packaging. Profiles and update logs are preserved.
+
 Signing is ad hoc by default. The code identity can change between builds and trigger new macOS permission or Keychain access prompts.
 
 ## Stable signing for local use
