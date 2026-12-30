@@ -14,6 +14,7 @@ export function useReorder(onMove: (id: string, targetId: string, after: boolean
   const [drop, setDrop] = useState<Drop>(null)
   const enabled = options.enabled !== false
   const movable = (id: string) => enabled && (options.canMove?.(id) ?? true)
+  const accepts = (from: string, target: string) => movable(from) && from !== target && (options.canDrop?.(from, target) ?? true)
   const end = () => { setDragId(null); setDrop(null) }
   /** Props da linha inteira (alvo de soltar). */
   const row = (id: string) => ({
@@ -21,20 +22,32 @@ export function useReorder(onMove: (id: string, targetId: string, after: boolean
     'data-dragging': dragId === id ? 'true' : undefined,
     'data-drop': drop?.id === id ? (drop.after ? 'after' : 'before') : undefined,
     onDragOver: (e: DragEvent<HTMLElement>) => {
-      if (!dragId || dragId === id || (options.canDrop && !options.canDrop(dragId, id))) return
+      if (!dragId) return
+      if (!accepts(dragId, id)) {
+        if (drop) setDrop(null)
+        return
+      }
       e.preventDefault()
       e.dataTransfer.dropEffect = 'move'
       const rect = e.currentTarget.getBoundingClientRect()
       const after = e.clientY > rect.top + rect.height / 2
       if (drop?.id !== id || drop.after !== after) setDrop({ id, after })
     },
-    onDrop: (e: DragEvent<HTMLElement>) => { if (!dragId || !drop) return; e.preventDefault(); const move = { from: dragId, ...drop }; end(); onMove(move.from, move.id, move.after) },
+    onDrop: (e: DragEvent<HTMLElement>) => {
+      if (!dragId) return
+      end()
+      if (drop?.id !== id || !accepts(dragId, id)) return
+      e.preventDefault()
+      e.stopPropagation()
+      onMove(dragId, id, drop.after)
+    },
   })
   /** A alça: botão arrastável e acessível por teclado. */
   const grip = (id: string, label: string, openMenu?: (anchor: HTMLButtonElement) => void) => {
     if (!movable(id)) return <span className="ot-grip ot-grip--off" aria-hidden />
     return <button type="button" className="ot-grip" draggable
       aria-haspopup={openMenu ? 'dialog' : undefined}
+      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
       aria-label={openMenu ? t('Opções da propriedade {name}', 'Property options for {name}', { name: label }) : t('Reordenar {name}: arraste, ou use ⌥↑ e ⌥↓', 'Reorder {name}: drag, or use ⌥↑ and ⌥↓', { name: label })}
       title={openMenu ? t('Clique para opções · Arraste para reordenar · ⌥↑ ⌥↓', 'Click for options · Drag to reorder · ⌥↑ ⌥↓') : t('Arraste para reordenar · ⌥↑ ⌥↓', 'Drag to reorder · ⌥↑ ⌥↓')}
       onDragStart={(e) => {

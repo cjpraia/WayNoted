@@ -1,4 +1,4 @@
-// Editor de select / status / multiSelect: busca, criação, chips escolhidos e menu de cada opção.
+// Editor de select / status / multiSelect: busca, criação, seleção e ordem das opções.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MoreHorizontal, X } from 'lucide-react'
 import type { Property, PropValue, SelectOption } from '../../../types'
@@ -6,11 +6,12 @@ import { OptionChip, optionColorProps } from '../OptionChip'
 import { dependentOptions } from '../dependentOptions'
 import { groupLabel, OptionMenu, STATUS_GROUPS } from '../OptionMenu'
 import { DbPopover, type DbAnchor } from '../ui/Popover'
-import { createOption } from '../schemaOps'
+import { createOption, moveOption, schemaLockedFor } from '../schemaOps'
 import type { EditorCloseReason } from './PropertyEditor'
 import { actions, selectors, useStore } from '../../../store'
 import { isStringArray } from '../derived'
 import { t } from '../../../i18n'
+import { useReorder } from '../../objecttypes/useReorder'
 
 export function OptionsEditor(props: {
   dbId: string
@@ -24,17 +25,15 @@ export function OptionsEditor(props: {
   const { dbId, property, value } = props
   useStore()
   // Visão vinculada: as opções são da fonte e podem ser criadas aqui, salvo se a fonte estiver bloqueada.
-  const linkedSource = selectors.page(dbId)?.database?.linkedSourceId
-  const schemaLocked = !!(selectors.page(dbId)?.locked || (linkedSource && selectors.page(linkedSource)?.locked))
+  const schemaLocked = schemaLockedFor(dbId)
   const multi = property.type === 'multiSelect'
   const isStatus = property.type === 'status'
   const allOptions = property.options ?? []
   // Linha editada: informada pelo chamador ou deduzida da célula da tabela (data-cell="linha:prop").
   const rowId = props.rowId ?? (props.anchor instanceof Element ? props.anchor.closest('[data-cell]')?.getAttribute('data-cell')?.split(':')[0] : undefined)
-  const rawSelected: string[] = multi ? (isStringArray(value) ? value : []) : typeof value === 'string' && value ? [value] : []
-  const dependent = dependentOptions(property, selectors.page(dbId)?.database, rowId ? selectors.page(rowId) : undefined, rawSelected)
-  const options = dependent.options
   const selected: string[] = multi ? (isStringArray(value) ? value : []) : typeof value === 'string' && value ? [value] : []
+  const dependent = dependentOptions(property, selectors.database(dbId), rowId ? selectors.page(rowId) : undefined, selected)
+  const options = dependent.options
   const [query, setQuery] = useState('')
   const [hi, setHi] = useState(0)
   const [menuFor, setMenuFor] = useState<{ option: SelectOption; el: Element } | null>(null)
@@ -48,6 +47,31 @@ export function OptionsEditor(props: {
   const exact = allOptions.some((o) => o.name.toLowerCase() === q)
   const canCreate = !schemaLocked && q !== '' && !exact
   const count = filtered.length + (canCreate ? 1 : 0)
+  const sameGroup = (option?: SelectOption, target?: SelectOption) => !!(option && target && (!isStatus || (option.group ?? 'todo') === (target.group ?? 'todo')))
+  const canReorder = !schemaLocked && filtered.some((option, i) => sameGroup(option, filtered[i + 1]))
+
+  const move = (id: string, targetId: string, after: boolean) => {
+    if (!canReorder) return
+    const from = filtered.findIndex((o) => o.id === id)
+    const to = filtered.findIndex((o) => o.id === targetId)
+    if (from === to || !sameGroup(filtered[from], filtered[to])) return
+    moveOption(dbId, property.id, id, targetId, after)
+    setHi(to + Number(after) - Number(from < to))
+  }
+  const step = (id: string, delta: -1 | 1) => {
+    const from = filtered.findIndex((o) => o.id === id)
+    if (from < 0) return
+    const target = filtered[from + delta]
+    if (target) move(id, target.id, delta > 0)
+  }
+  const reorder = useReorder(move, step, {
+    enabled: canReorder,
+    canMove: (id) => {
+      const index = filtered.findIndex((o) => o.id === id)
+      return sameGroup(filtered[index], filtered[index - 1]) || sameGroup(filtered[index], filtered[index + 1])
+    },
+    canDrop: (id, targetId) => sameGroup(filtered.find((o) => o.id === id), filtered.find((o) => o.id === targetId)),
+  })
 
   useEffect(() => setHi(0), [q])
   useEffect(() => inputRef.current?.focus(), [])
@@ -81,6 +105,13 @@ export function OptionsEditor(props: {
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return
+    const option = filtered[hi]
+    if (canReorder && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && option) {
+      e.preventDefault()
+      e.stopPropagation()
+      step(option.id, e.key === 'ArrowUp' ? -1 : 1)
+      return
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setHi((h) => (count ? (h + 1) % count : 0))
@@ -89,7 +120,7 @@ export function OptionsEditor(props: {
       setHi((h) => (count ? (h - 1 + count) % count : 0))
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      if (hi < filtered.length) choose(filtered[hi].id)
+      if (option) choose(option.id)
       else if (canCreate) create()
       else props.onClose('enter')
     } else if (e.key === 'Backspace' && query === '' && selected.length) {
@@ -123,6 +154,7 @@ export function OptionsEditor(props: {
             ref={inputRef}
             className="ed-opts-search"
             value={query}
+            aria-keyshortcuts={canReorder ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
             placeholder={selected.length ? '' : schemaLocked ? t('Buscar opção…', 'Search options…') : t('Buscar ou criar opção…', 'Search or create an option…')}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
@@ -133,28 +165,30 @@ export function OptionsEditor(props: {
           {dependent.parent && <div className="ed-opts-dependent">{dependent.parentIds.length ? t('Opções para {parent}: {values}', 'Options for {parent}: {values}', { parent: dependent.parent.name, values: dependent.parentIds.map((id) => dependent.parent?.options?.find((option) => option.id === id)?.name ?? '').join(', ') }) : t('Escolha “{parent}” para ver só as opções ligadas.', 'Choose “{parent}” to see only linked options.', { parent: dependent.parent.name })}</div>}
           {filtered.map((o, i) => (
             <div key={o.id}>
-            {isStatus && (i === 0 || (filtered[i - 1].group ?? 'todo') !== (o.group ?? 'todo')) && <div className="dbv-menu-section">{groupLabel(o.group ?? 'todo')}</div>}
-            <div
-              className={`ed-opt-row${i === hi ? ' ed-opt-row--hi' : ''}`}
-              onMouseEnter={() => setHi(i)}
-              onClick={() => choose(o.id)}
-            >
-              <span className="ed-opt-chip">
-                <OptionChip name={o.name} color={o.color} custom={o.customColor} dot={isStatus} />
-              </span>
-              <button
-                type="button"
-                className="dbv-icon-btn ed-opt-more"
-                aria-label={t('Editar {name}', 'Edit {name}', { name: o.name })}
-                disabled={schemaLocked}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setMenuFor({ option: o, el: e.currentTarget })
-                }}
+              {isStatus && (i === 0 || (filtered[i - 1].group ?? 'todo') !== (o.group ?? 'todo')) && <div className="dbv-menu-section">{groupLabel(o.group ?? 'todo')}</div>}
+              <div
+                {...(canReorder ? reorder.row(o.id) : undefined)}
+                className={`ed-opt-row${i === hi ? ' ed-opt-row--hi' : ''}`}
+                onMouseEnter={() => setHi(i)}
+                onClick={() => choose(o.id)}
               >
-                <MoreHorizontal size={14} />
-              </button>
-            </div>
+                {canReorder && reorder.grip(o.id, o.name)}
+                <span className="ed-opt-chip">
+                  <OptionChip name={o.name} color={o.color} custom={o.customColor} dot={isStatus} />
+                </span>
+                <button
+                  type="button"
+                  className="dbv-icon-btn ed-opt-more"
+                  aria-label={t('Editar {name}', 'Edit {name}', { name: o.name })}
+                  disabled={schemaLocked}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setMenuFor({ option: o, el: e.currentTarget })
+                  }}
+                >
+                  <MoreHorizontal size={14} />
+                </button>
+              </div>
             </div>
           ))}
           {canCreate && (

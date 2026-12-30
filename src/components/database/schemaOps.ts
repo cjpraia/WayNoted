@@ -3,6 +3,7 @@
 import { looseNumberValue } from '../../input/liberal.ts'
 import { actions, getState } from '../../store.ts'
 import { findType, schemaFromType, typeIdFromSchemaId } from '../../objecttypes/model.ts'
+import { moveRelative } from '../../objecttypes/adjust.ts'
 import type { DatabaseSchema, OptionColor, Page, Property, PropType, PropValue, SelectOption, View } from '../../types'
 import { filterOpsFor, findOption, formatDateValue, hasOptions, isDateValue, randomColor, PROP_TYPE_LABELS } from './lib.ts'
 import { isComputedProperty, isFileArray, isStringArray } from './derived.ts'
@@ -27,7 +28,7 @@ function rowsOwner(dbId: string): string {
 }
 
 /** Bloqueado aqui ou na fonte (visão vinculada): nada de escrever no esquema nem nas linhas. */
-function schemaLockedFor(dbId: string): boolean {
+export function schemaLockedFor(dbId: string): boolean {
   const pages = getState().pages
   return !!pages[dbId]?.locked || !!pages[rowsOwner(dbId)]?.locked
 }
@@ -348,17 +349,14 @@ function deleteOptionNow(dbId: string, propId: string, optionId: string) {
 }
 
 export function moveOption(dbId: string, propId: string, optionId: string, targetId: string, after: boolean) {
-  if (optionId === targetId) return
+  if (schemaLockedFor(dbId)) return
+  const current = getProp(dbId, propId)?.options
+  if (!current) return
+  const ordered = moveRelative(current, optionId, targetId, after)
+  if (ordered === current) return
+  const options = [...ordered]
   actions.updateSchema(dbId, (s) => ({
     ...s,
-    properties: s.properties.map((p) => {
-      if (p.id !== propId || !p.options) return p
-      const moving = p.options.find((o) => o.id === optionId)
-      if (!moving) return p
-      const opts = p.options.filter((o) => o.id !== optionId)
-      const at = opts.findIndex((o) => o.id === targetId)
-      opts.splice(after ? at + 1 : at, 0, moving)
-      return { ...p, options: opts }
-    }),
+    properties: s.properties.map((p) => p.id === propId ? { ...p, options } : p),
   }))
 }

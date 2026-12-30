@@ -184,6 +184,12 @@
 .ed-opt-row--hi {
   background: var(--bg-hover);
 }
+.ed-opt-row[data-reorder="row"] {
+  padding-inline-start: 2px;
+}
+.ed-opt-row > .ot-grip {
+  opacity: 0.55;
+}
 .ed-opt-chip {
   flex: 1;
   min-width: 0;
