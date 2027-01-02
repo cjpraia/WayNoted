@@ -22,6 +22,7 @@ const t=(_pt,en)=>en
 const mocks={
  filterSuggestionItems:items=>items,insertOrUpdateBlockForSlashMenu:()=>{},en:{},pt:{},locales:{en:{},pt:{}},
  SuggestionMenuController:props=>{if(props.triggerCharacter==='/')slashItems=props.getItems;return null},SideMenuController:()=>null,FormattingToolbarController:()=>null,BundleFormattingToolbar:()=>null,getDefaultReactSlashMenuItems:()=>[],useCreateBlockNote:()=>editor,
+ SimpleTableHandles:()=>null,simpleTableOptions:{},
  BlockNoteView:props=>{onChange=props.onChange;return React.createElement('div',null,props.children)},
  currentViewKey:()=>'test|page|page',getViewState:()=>undefined,setSelectionProvider:()=>{},
  actions:{reportSaveError:()=>{},updatePage:()=>{},reloadDocument:async()=>{reloaded++},setSettingsOpen:()=>{settings++}},

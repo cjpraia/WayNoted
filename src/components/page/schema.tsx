@@ -2,6 +2,7 @@
 import { BlockNoteSchema, createCodeBlockSpec, defaultBlockSpecs, defaultInlineContentSpecs } from '@blocknote/core'
 import { createReactBlockSpec, createReactInlineContentSpec, useCreateBlockNote } from '@blocknote/react'
 import { BlockNoteView } from '@blocknote/mantine'
+import { SimpleTableHandles, simpleTableOptions } from './simpleTable/Handles'
 import { useEffect, useRef, useState } from 'react'
 import { ListTree } from 'lucide-react'
 import { DatabaseView } from '../database/DatabaseView'
@@ -461,7 +462,7 @@ function SyncedBlockEditor({ syncedId, editable }: { syncedId: string; editable:
   const { syncedBlocks, pages } = useStore()
   const record = syncedBlocks[syncedId]
   const { t } = useI18n()
-  const editor = useCreateBlockNote({ initialContent: record?.blocks?.length ? record.blocks as never : undefined, extensions: editorExtensions() })
+  const editor = useCreateBlockNote({ tables: simpleTableOptions, initialContent: record?.blocks?.length ? record.blocks as never : undefined, extensions: editorExtensions() })
   const applyingRemote = useRef(false)
   useEffect(() => {
     if (!record) return
@@ -475,11 +476,13 @@ function SyncedBlockEditor({ syncedId, editable }: { syncedId: string; editable:
   const canEdit = editable && !pages[record.sourcePageId]?.locked
   return <div className="pg-synced" contentEditable={false}>
     <div className="pg-synced-label">{t('Bloco sincronizado', 'Synced block')} · {syncedId.slice(0, 8)}</div>
-    <BlockNoteView editor={editor} editable={canEdit} theme={document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'} onChange={() => {
+    <BlockNoteView editor={editor} tableHandles={false} editable={canEdit} theme={document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'} onChange={() => {
       if (applyingRemote.current || !canEdit) return
       if (JSON.stringify(editor.document) === JSON.stringify(record.blocks)) return
       actions.updateSyncedBlock(syncedId, editor.document)
-    }} />
+    }}>
+      <SimpleTableHandles />
+    </BlockNoteView>
   </div>
 }
 

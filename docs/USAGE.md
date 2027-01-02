@@ -12,6 +12,8 @@ Press Enter in a bulleted, numbered, task, or toggle item to continue the list. 
 
 Use **Copy block** in the block menu to copy a block and its children. Paste into WayNoted to retain supported block structure and formatting. Other apps can paste HTML or plain text. **Copy image** puts the image itself on the clipboard for apps that accept images. A simple table also provides tab-separated values for spreadsheets. Blocks that cannot be copied faithfully, such as live views and local attachment records, are represented as readable text and trigger a notice.
 
+In a simple table, select a range by dragging across cells or by holding Shift and clicking the last cell. Open a row or column handle inside the selection to delete the selected rows or columns. Use a column handle to sort whole rows **A–Z** or **Z–A** by that column. The header row stays at the top. Toggle a header from the first row or column handle. To combine a range of cells, select it and choose **Merge cells** in the formatting toolbar.
+
 Pages can contain subpages, columns, and toggle lists. Internal links use `workspace://`. Open global search with **⌘K**; see [Keyboard shortcuts](KEYBOARD-SHORTCUTS.md) for other commands.
 
 When pasting a URL, the menu offers the representations available for that link: mention, URL, bookmark, or embed. Previews and embedded content depend on the website and remote-content permissions.

@@ -26,6 +26,7 @@ import { deleteDraft, saveDraft } from './draftStorage'
 import { findInBlocks, replaceBlockText } from './findReplace'
 import { t as translateNow, useI18n } from '../../i18n'
 import { editorExtensions } from './editorExtensions'
+import { SimpleTableHandles, simpleTableOptions } from './simpleTable/Handles'
 import { captureBlockTextAnchor, captureTextAnchor } from './commentAnchors'
 import { buildSlashItems, executeSlashCommand, type SlashMenuContext } from './slashMenu/build'
 import { SLASH_CATALOG } from './slashMenu/catalog'
@@ -114,6 +115,7 @@ export function PageEditor({ pageId, initial, theme, editable, onReady }: Props)
   }), [locale])
   const editor = useCreateBlockNote({
     schema,
+    tables: simpleTableOptions,
     links: editorLinks,
     dictionary,
     dropCursor: blockDropCursor,
@@ -631,7 +633,9 @@ export function PageEditor({ pageId, initial, theme, editable, onReady }: Props)
       slashMenu={false}
       sideMenu={false}
       formattingToolbar={false}
+      tableHandles={false}
     >
+      <SimpleTableHandles />
       <FormattingToolbarController formattingToolbar={formattingToolbar} />
       <EditorBlockMenus
         editable={editable}
