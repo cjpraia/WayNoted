@@ -518,13 +518,14 @@ function snapStruct(ids: string[]): UndoSnap {
   }
   return out
 }
-function trackUndo<T>(label: string, key: string, ids: string[], fn: () => T): T {
+function trackUndo<T>(label: string, key: string, ids: string[], fn: () => T, created: string[] = []): T {
   if (dbUndoBusy || !state.ready) return fn()
   const before = snapPages(ids)
   dbUndoBusy = true
   try { return fn() } finally {
     dbUndoBusy = false
-    const after = snapPages(ids)
+    for (const id of created) before[id] = null
+    const after = snapPages([...ids, ...created])
     if (snapsDiffer(before, after)) dbUndoStack.push({ label, key, at: Date.now(), before, after })
   }
 }
@@ -1100,8 +1101,8 @@ export const actions = {
   },
 
   /** Agrupa num único passo de desfazer a edição de várias linhas (colar em intervalo, limpar). Cada chamada é um passo próprio. */
-  trackRowsUndo<T>(label: string, rowIds: string[], fn: () => T): T {
-    return trackUndo(label, `rows:${Date.now()}:${Math.random()}`, rowIds, fn)
+  trackRowsUndo<T>(label: string, rowIds: string[], fn: () => T, created?: string[]): T {
+    return trackUndo(label, `rows:${Date.now()}:${Math.random()}`, rowIds, fn, created)
   },
 
   /** ⌘Z de banco de dados: devolve true se desfez algo. */

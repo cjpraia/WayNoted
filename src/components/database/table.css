@@ -274,6 +274,26 @@ body.tb-resizing * {
 }
 
 /* ---------- Rodapé ---------- */
+.tb-row-actions {
+  display: flex;
+  width: max-content;
+  max-width: 100%;
+}
+.tb-row-actions .tb-new {
+  width: auto;
+}
+.tb-paste-input {
+  display: block;
+  width: min(300px, 75vw);
+  margin: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: none;
+}
 .tb-new {
   display: flex;
   width: 100%;
