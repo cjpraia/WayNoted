@@ -21,10 +21,12 @@ import { matchingRowColor } from './colorRules'
 import { CellComments } from './CellComments'
 import { getLocale, t } from '../../i18n'
 import { useVirtualRows } from './virtual/useVirtualRows'
-import { keyToAction, MAX_PASTE_CELLS, moveCell, parseTsv, planPaste, type NavDir, type Overflow } from './tableNav'
-import { copyTableFromMenu, emptyValueFor, orderColumn, pasteValue, readTableClipboard, typedPasteValue, writeTableClipboard, type TableClipboard } from './tableClipboard'
+import { keyToAction, MAX_PASTE_CELLS, moveCell, planPaste, type NavDir, type Overflow } from './tableNav'
+import { copyTableFromMenu, emptyValueFor, orderColumn, pasteValue, readSpreadsheetGrid, readTableClipboard, typedPasteValue, writeTableClipboard, type TableClipboard } from './tableClipboard'
 import { lockedAncestor } from '../../security/pageLock'
 import { planRelationMirror } from './engines'
+import { resolveLinkedRoot } from './linkedSource'
+import { findType, typeIdFromSchemaId } from '../../objecttypes/model'
 import { dependentOptions } from './dependentOptions'
 import './table.css'
 
@@ -50,6 +52,7 @@ export function TableView(props: ViewProps) {
   const [selectedColumnId, setSelectedColumnId] = useState<string | null>(null)
   const [seed, setSeed] = useState<string | undefined>(undefined)
   const [note, setNote] = useState('')
+  const [appendAnchor, setAppendAnchor] = useState<HTMLButtonElement | null>(null)
   const gridId = useId()
   const gridRef = useRef<HTMLDivElement>(null)
   const pointerDown = useRef(false)
@@ -327,80 +330,164 @@ export function TableView(props: ViewProps) {
     } catch { copyNotice(false, kind) }
   }
 
-  const onGridPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-    if (e.target !== e.currentTarget || !selectedColumn && !activeCell) return
-    const copied = readTableClipboard(e.clipboardData)
-    const text = e.clipboardData.getData('text/plain')
-    if (copied === undefined && !text) return
-    e.preventDefault()
-    if (readOnly || db.locked) return say(t('Esta tabela está bloqueada para edição.', 'This table is locked for editing.'))
-    if (copied === null) return say(t('Copie novamente do WayNoted para manter os tipos.', 'Copy from WayNoted again to preserve types.'))
-    if (copied && (copied.kind === 'column') !== !!selectedColumn) {
-      return say(copied.kind === 'column'
-        ? t('Selecione a coluna de destino pelo menu do cabeçalho.', 'Select the destination column from its header menu.')
-        : t('Selecione uma célula para colar este valor.', 'Select a cell to paste this value.'))
+  const pasteIntoTable = (data: Pick<DataTransfer, 'getData'>, append: boolean) => {
+    const copied = readTableClipboard(data)
+    const parsed = copied === undefined ? readSpreadsheetGrid(data) : []
+    if (parsed === null) return say(t('Copie a planilha sem células mescladas ou como texto.', 'Copy the spreadsheet without merged cells or as text.'))
+    if (copied === undefined && !parsed.length) {
+      return say(t('Copie células de uma planilha ou de uma tabela do WayNoted.', 'Copy cells from a spreadsheet or a WayNoted table.'))
     }
+    if (copied === null) return say(t('Copie novamente do WayNoted para manter os tipos.', 'Copy from WayNoted again to preserve types.'))
 
     const { pages, settings } = getState()
+    const rootId = resolveLinkedRoot(pages, db.id)
+    const source = pages[rootId]
+    const virtualType = typeIdFromSchemaId(db.id)
+    const blocked = (id: string) => !isLivePage(id, pages) || !!lockedAncestor(pages, id)
+      || !!pages[id]?.locked || !!pages[pages[id]?.parentId ?? '']?.locked
+    const lockedNotice = () => say(t('Nada foi colado. A tabela ou uma das linhas de destino está bloqueada ou indisponível.', 'Nothing was pasted. The table or a destination row is locked or unavailable.'))
+    if (readOnly || db.locked || (virtualType
+      ? !findType(settings?.objectTypes ?? [], virtualType)
+      : blocked(db.id) || blocked(rootId) || !source?.database || !!source.database.linkedSourceId || !!source.database.sourceDatabaseIds?.length)) {
+      return lockedNotice()
+    }
+
+    const selected = append ? null : selectedColumn
+    if (copied && !append && rows.length && (copied.kind === 'column') !== !!selected) {
+      return say(copied.kind === 'column'
+        ? t('Selecione a coluna pelo menu do cabeçalho ou use “Colar como novas linhas”.', 'Select a column from its header menu or use “Paste as new rows”.')
+        : t('Selecione uma célula para colar este valor.', 'Select a cell to paste this value.'))
+    }
+    let startCol = append ? 0 : activeColIdx
+    if (append && copied) {
+      const matchingId = visibleProps.findIndex(prop => prop.id === copied.property.id && prop.type === copied.property.type)
+      startCol = matchingId >= 0 ? matchingId : visibleProps.findIndex(prop => prop.type === copied.property.type)
+    }
+    const startRow = append ? rows.length : selected ? 0 : activeRowIdx
+    const badValuesNotice = () => say(t('Nada foi colado. Verifique o tipo, as opções e a fonte da relação.', 'Nothing was pasted. Check the type, options, and relation source.'))
+    if (!selected && (startCol < 0 || startRow < 0)) return badValuesNotice()
+
+    let ordered = copied?.entries
+    if (selected && rows.length) {
+      ordered = copied?.kind === 'column' ? orderColumn(copied.entries, rowOrder) : undefined
+      if (rows.length > MAX_PASTE_CELLS || (copied ? !ordered : parsed.length < rows.length || parsed.some(row => row.length !== 1))) {
+        return say(t('Use uma só coluna e copie pelo menos a quantidade de linhas visíveis. Ao colar uma coluna do WayNoted, use a mesma quantidade e evite sobreposição parcial.', 'Use one column and copy at least as many rows as are visible. When pasting a WayNoted column, use the same row count and avoid partial overlap.'))
+      }
+    }
+    if (ordered && ordered.length > MAX_PASTE_CELLS) {
+      return say(t('A colagem aceita até {n} células.', 'Paste supports up to {n} cells.', { n: MAX_PASTE_CELLS }))
+    }
+
     const changes: { row: Page; prop: Property; value: PropValue }[] = []
+    const newRows = new Map<number, { prop: Property; value: PropValue }[]>()
     const undoIds = new Set<string>()
     let skipped = 0
-    let truncated = false
-    const add = (row: Page, prop: Property, value: PropValue | undefined) => {
-      if (value === undefined || row.locked || !isLivePage(row.id, pages) || lockedAncestor(pages, row.id) || !!row.parentId && pages[row.parentId]?.locked) { skipped++; return }
+    let blockedCells = 0
+    const add = (index: number, prop: Property, value: PropValue | undefined, blank = false) => {
+      const visibleRow = rows[index]
+      const row = visibleRow ? pages[visibleRow.id] : undefined
+      if (visibleRow && (!row || blocked(row.id) || row.parentId !== visibleRow.parentId || (!virtualType && row.parentId !== rootId))) { blockedCells++; return }
+      if (!row && (blank || (value !== undefined && isEmptyValue(value)))) return
+      if (value === undefined) { skipped++; return }
+      if (!row) {
+        const values = newRows.get(index) ?? []
+        values.push({ prop, value })
+        newRows.set(index, values)
+        return
+      }
       const previous = prop.type === 'relation' ? storedValue(row, prop, pages) ?? [] : getValue(row, prop)
       if (JSON.stringify(previous) === JSON.stringify(value)) return
-      const choices = typeof value === 'string' ? [value] : Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
-      if (prop.dependsOn && dependentOptions(prop, schema, row, choices).mismatched.length) { skipped++; return }
+      if (prop.dependsOn && dependentOptions(prop, schema, row, optionIds(value)).mismatched.length) { skipped++; return }
       const mirror = prop.type === 'relation' ? planRelationMirror(pages, row.id, prop.id, value as string[]) : []
-      if (mirror.some(patch => lockedAncestor(pages, patch.rowId) || pages[patch.rowId]?.locked || !!pages[patch.rowId]?.parentId && pages[pages[patch.rowId].parentId!]?.locked)) { skipped++; return }
+      if (mirror.some(patch => blocked(patch.rowId))) { blockedCells++; return }
       mirror.forEach(patch => undoIds.add(patch.rowId))
       undoIds.add(row.id)
       changes.push({ row, prop, value })
     }
-    if (selectedColumn) {
-      const ordered = copied ? orderColumn(copied.entries, rowOrder) : undefined
-      const parsed = copied ? undefined : parseTsv(text)
-      if (rows.length > MAX_PASTE_CELLS || (copied ? !ordered : parsed?.length !== rows.length || parsed.some(row => row.length !== 1))) {
-        return say(t('Use uma só coluna com a mesma quantidade de linhas e sem seleção parcialmente sobreposta, até {n} linhas.', 'Use one column with the same row count and no partial overlap, up to {n} rows.', { n: MAX_PASTE_CELLS }))
-      }
-      rows.forEach((row, index) => add(row, selectedColumn, copied
-        ? typedPasteValue(ordered![index].value, copied.property, selectedColumn, pages, settings?.objectTypes)
-        : pasteValue(parsed![index][0], selectedColumn)))
-    } else if (copied) {
-      const prop = visibleProps[activeColIdx]
-      add(rows[activeRowIdx], prop, typedPasteValue(copied.entries[0].value, copied.property, prop, pages, settings?.objectTypes))
+
+    let truncated = false
+    if (copied && ordered) {
+      const prop = selected ?? visibleProps[startCol]
+      ordered.forEach((entry, index) => add(startRow + index, prop, typedPasteValue(entry.value, copied.property, prop, pages, settings?.objectTypes)))
     } else {
-      const plan = planPaste(parseTsv(text), { row: activeRowIdx, col: activeColIdx }, rows.length, visibleProps.length)
+      const plan = planPaste(parsed, { row: startRow, col: selected ? 0 : startCol }, Infinity, selected ? 1 : visibleProps.length)
       truncated = plan.truncated
       for (const cell of plan.cells) {
-        const prop = visibleProps[cell.col]
-        add(rows[cell.row], prop, pasteValue(cell.text, prop))
+        const prop = selected ?? visibleProps[cell.col]
+        add(cell.row, prop, pasteValue(cell.text, prop), !cell.text.trim())
       }
     }
-    if (skipped && (copied || selectedColumn)) {
-      return say(t('Nada foi colado. Verifique o tipo, as opções, a fonte da relação e se as linhas estão bloqueadas.', 'Nothing was pasted. Check the type, options, relation source, and whether rows are locked.'))
+
+    if (selected && !rows.length && !copied && parsed.some(row => row.length !== 1)) {
+      return say(t('Copie uma só coluna para colar no cabeçalho selecionado.', 'Copy one column to paste into the selected header.'))
     }
+    const creations: { title?: string; props: Record<string, PropValue>; relations: { prop: Property; value: string[] }[]; cells: number }[] = []
+    for (const values of newRows.values()) {
+      const supplied = Object.fromEntries(values.filter(({ prop }) => prop.type !== 'title').map(({ prop, value }) => [prop.id, value]))
+      const candidate = { props: defaultsForNewRow(schema, view, supplied, creationDefaults) } as Page
+      const valid = values.filter(({ prop, value }) => {
+        if (!prop.dependsOn || !dependentOptions(prop, schema, candidate, optionIds(value)).mismatched.length) return true
+        delete supplied[prop.id]
+        skipped++
+        return false
+      })
+      if (!valid.length) continue
+      const initial = defaultsForNewRow(schema, view, supplied, creationDefaults)
+      const title = valid.find(({ prop }) => prop.type === 'title')?.value
+      const relations = valid.flatMap(({ prop }) => {
+        if (prop.type !== 'relation') return []
+        const value = optionIds(initial[prop.id])
+        if (prop.relationMirrorPropertyId) {
+          for (const id of value) {
+            if (blocked(id)) blockedCells++
+            undoIds.add(id)
+          }
+          initial[prop.id] = []
+        }
+        return prop.relationMirrorPropertyId ? [{ prop, value }] : []
+      })
+      creations.push({ props: initial, ...(typeof title === 'string' ? { title } : {}), relations, cells: valid.length })
+    }
+    if (blockedCells && (copied || selected || creations.length)) return lockedNotice()
+    if (skipped && (copied || selected)) return badValuesNotice()
 
     let applied = 0
-    if (changes.length) {
+    const created: string[] = []
+    if (changes.length || creations.length) {
       try {
         actions.trackRowsUndo(t('Colar nas células', 'Paste into cells'), [...undoIds], () => {
           for (const { row, prop, value } of changes) {
-            const current = getState().pages[row.id]
-            if (!current || current.locked || current.trashed || current.parentId !== row.parentId) throw new Error()
-            setValue(current, prop, value)
+            setValue(getState().pages[row.id], prop, value)
             applied++
           }
-        })
+          for (const { title, props: initial, relations, cells } of creations) {
+            const id = actions.createRow(db.id, initial, title === undefined ? {} : { title })
+            created.push(id)
+            for (const { prop, value } of relations) actions.setProp(id, prop.id, value)
+            applied += cells
+          }
+        }, created)
       } catch {
-        return say(t('Colagem interrompida após {n} alterações. Use Desfazer para revertê-las.', 'Paste stopped after {n} changes. Use Undo to revert them.', { n: applied }))
+        return say(applied || created.length
+          ? t('Colagem interrompida. Use Desfazer para reverter as alterações.', 'Paste interrupted. Use Undo to revert the changes.')
+          : t('Não foi possível colar nesta tabela.', 'Could not paste into this table.'))
       }
     }
     const parts = [t('{n} células coladas', '{n} cells pasted', { n: applied })]
-    if (skipped) parts.push(t('{n} incompatíveis ou bloqueadas', '{n} incompatible or locked', { n: skipped }))
+    if (created.length) parts.push(t('{n} novas linhas', '{n} new rows', { n: created.length }))
+    if (skipped) parts.push(t('{n} valores incompatíveis', '{n} incompatible values', { n: skipped }))
+    if (blockedCells) parts.push(t('{n} células bloqueadas', '{n} locked cells', { n: blockedCells }))
     if (truncated) parts.push(t('o excedente foi ignorado', 'the excess was ignored'))
     say(parts.join(' · '))
+  }
+
+  const onGridPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || (!selectedColumn && !activeCell && rows.length)) return
+    if (!e.clipboardData.getData('text/plain') && !e.clipboardData.getData('application/x-waynoted-table')
+      && !/<table\b/i.test(e.clipboardData.getData('text/html'))) return
+    e.preventDefault()
+    e.stopPropagation()
+    pasteIntoTable(e.clipboardData, !selectedColumn && rows.length === 0)
   }
 
   // ---------- Colunas: redimensionar ----------
@@ -640,16 +727,45 @@ export function TableView(props: ViewProps) {
           </div>
 
           {!readOnly && (
-            <button type="button" className="tb-new" onClick={newRow}>
-              <Plus size={16} />
-              <span>{t('Nova página', 'New page')}</span>
-            </button>
+            <div className="tb-row-actions">
+              <button type="button" className="tb-new" onClick={newRow}>
+                <Plus size={16} />
+                <span>{t('Nova página', 'New page')}</span>
+              </button>
+              {!db.locked && !schemaLocked && <button type="button" className="tb-new tb-paste-new" aria-haspopup="dialog" aria-expanded={!!appendAnchor}
+                onClick={(e) => setAppendAnchor(e.currentTarget)}
+                onPaste={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  pasteIntoTable(e.clipboardData, true)
+                }}>
+                <ClipboardPaste size={16} />
+                <span>{t('Colar como novas linhas', 'Paste as new rows')}</span>
+              </button>}
+            </div>
           )}
           <TableFooterCalc db={db} schema={schema} view={view} rows={rows} visibleProps={visibleProps} widthOf={widthOf} stickyLeft={stickyLeft} totalWidth={totalWidth} schemaLocked={schemaLocked} />
         </div>
       </div>
 
       <div className={`tb-note${note ? ' tb-note--on' : ''}`} role="status" aria-live="polite">{note}</div>
+
+      {appendAnchor && !readOnly && !db.locked && !schemaLocked && (
+        <DbPopover anchor={appendAnchor} label={t('Colar como novas linhas', 'Paste as new rows')}
+          onClose={() => setAppendAnchor(null)}
+          onEscape={() => { setAppendAnchor(null); appendAnchor.focus() }}>
+          <textarea className="tb-paste-input" autoFocus rows={2} value="" onChange={() => {}}
+            aria-label={t('Cole as linhas da área de transferência', 'Paste rows from the clipboard')}
+            placeholder={t('Cole aqui com ⌘V ou Ctrl+V', 'Paste here with ⌘V or Ctrl+V')}
+            onPaste={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              pasteIntoTable(e.clipboardData, true)
+              setAppendAnchor(null)
+              appendAnchor.focus()
+            }} />
+        </DbPopover>
+      )}
 
       {editing && editEl && editingRow && editingProp && (
         <PropertyEditor
@@ -676,7 +792,7 @@ export function TableView(props: ViewProps) {
           properties={schema.properties}
           autoRename={propMenu.autoRename}
           onCopyColumn={rows.length ? () => copySelected(menuProp, 'column', rows) : undefined}
-          onSelectColumn={rows.length && !readOnly && !db.locked && !isComputedProperty(menuProp) ? () => {
+          onSelectColumn={!readOnly && !db.locked && !isComputedProperty(menuProp) ? () => {
             setSelectedColumnId(menuProp.id)
             setActive(null)
             focusGrid()
@@ -753,6 +869,10 @@ export function TableView(props: ViewProps) {
       )}
     </div>
   )
+}
+
+function optionIds(value: PropValue): string[] {
+  return typeof value === 'string' ? [value] : Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
 }
 
 const rowKey = (row: Page) => row.id

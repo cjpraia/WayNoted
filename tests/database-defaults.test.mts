@@ -77,3 +77,22 @@ test('⌘Z de banco desfaz célula, exclusão de linha e exclusão de propriedad
   assert.ok(actions.undoDatabase())
   assert.equal(getState().pages[row].trashed, false)
 })
+
+test('⌘Z de colagem restaura o valor anterior e desfaz as novas linhas no mesmo passo', () => {
+  const db = actions.createDatabase(null)
+  const existing = actions.createRow(db, {}, { title: 'Original' })
+  const created: string[] = []
+  actions.trackRowsUndo('Paste', [existing], () => {
+    actions.updatePage(existing, { title: 'Colado' })
+    created.push(actions.createRow(db, {}, { title: 'Adicionado' }))
+    created.push(actions.createRow(db, {}, { title: 'Outro registro' }))
+  }, created)
+  assert.equal(getState().pages[existing].title, 'Colado')
+  assert.deepEqual(created.map(id => getState().pages[id].title), ['Adicionado', 'Outro registro'])
+  assert.ok(actions.undoDatabase())
+  assert.equal(getState().pages[existing].title, 'Original')
+  assert.ok(created.every(id => getState().pages[id].trashed))
+  assert.ok(actions.redoDatabase())
+  assert.equal(getState().pages[existing].title, 'Colado')
+  assert.ok(created.every(id => !getState().pages[id].trashed))
+})

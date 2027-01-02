@@ -5,6 +5,7 @@ import { findType, hasType, type TypeList } from '../../objecttypes/model.ts'
 import { lockedAncestor } from '../../security/pageLock.ts'
 import { csvCellText, fromCsvCell } from './csv.ts'
 import { isComputedProperty, isLivePage, isStringArray } from './derived.ts'
+import { MAX_PASTE_CELLS, parseTsv } from './tableNav.ts'
 
 export function cellText(value: PropValue, prop: Property, pages: Record<string, Page>): string {
   if (prop.type === 'relation' && isStringArray(value)) value = value.filter(id => isLivePage(id, pages) && !lockedAncestor(pages, id))
@@ -102,6 +103,32 @@ export function orderColumn(entries: ClipboardEntry[], targetRowIds: string[]): 
   return targetRowIds.map(id => byId.get(id)!)
 }
 
+type ClipboardData = Pick<DataTransfer, 'getData'>
+
+/** Excel and Sheets normally supply quoted TSV. HTML also works when the text flavor is missing. */
+export function readSpreadsheetGrid(data: ClipboardData): string[][] | null {
+  const text = data.getData('text/plain')
+  if (text) return parseTsv(text)
+  const html = data.getData('text/html')
+  if (!/<table\b/i.test(html)) return []
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const table = template.content.querySelector('table')
+  if (!table) return []
+  const rows: string[][] = []
+  for (const row of Array.from(table.rows).slice(0, MAX_PASTE_CELLS + 1)) {
+    const values: string[] = []
+    for (const cell of Array.from(row.cells).slice(0, MAX_PASTE_CELLS + 1)) {
+      if (cell.colSpan !== 1 || cell.rowSpan !== 1) return null
+      cell.querySelectorAll('script, style, template').forEach(node => node.remove())
+      cell.querySelectorAll('br').forEach(node => node.replaceWith('\n'))
+      values.push(cell.textContent ?? '')
+    }
+    rows.push(values)
+  }
+  return rows
+}
+
 const tableMime = 'application/x-waynoted-table'
 const marker = /<table\b[^>]*\bdata-waynoted-table=["']([a-f0-9-]{36})["']/
 let lastCopy: { id: string; snapshot: TableClipboard } | undefined
@@ -118,7 +145,7 @@ export function writeTableClipboard(data: DataTransfer, snapshot: TableClipboard
 }
 
 /** null denotes a WayNoted copy whose typed snapshot is no longer available. */
-export function readTableClipboard(data: DataTransfer): TableClipboard | undefined | null {
+export function readTableClipboard(data: ClipboardData): TableClipboard | undefined | null {
   const id = data.getData(tableMime) || marker.exec(data.getData('text/html'))?.[1]
   if (!id) return undefined
   return lastCopy?.id === id ? lastCopy.snapshot : null

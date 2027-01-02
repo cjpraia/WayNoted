@@ -38,7 +38,9 @@ Below a page title, use **Link tag** to pick or create a tag page. Clicking a li
 
 A database organizes pages as rows with properties. Use column headers and view settings to configure properties, filters, sorting, grouping, text wrapping, and frozen columns. Formulas and rollups are calculated; relations connect database records.
 
-In a table, right-click a cell to copy it or select it for paste. Use the column header menu to copy the values in the visible rows (or the current group) or select a destination column. Press **⌘V** or **Ctrl+V** to paste. A column paste needs the same number of rows (up to 2,000). When both columns contain the same rows, values follow the rows even if sorted differently. Between non-overlapping sets, values follow the displayed order. A paste can replace existing values, including with blank cells, and can be undone in one step.
+In a database table, right-click a cell to copy it or select it for paste. Press **⌘V** or **Ctrl+V** to paste a spreadsheet range starting at that cell. Values go into the visible columns, and rows that go beyond the bottom create new records. To add records without changing any existing row, open **Paste as new rows** beside **New page** and paste into the field that opens. Spreadsheet data starts at the first visible column.
+
+Use the column header menu to copy the values in the visible rows or select a destination column. A column copied from WayNoted and pasted into a selected column needs the same row count (up to 2,000). Matching rows keep their values paired even when sorted differently. Disjoint row sets use the displayed order. A paste can overwrite values, including with blank cells, and can be undone in one step.
 
 WayNoted preserves compatible values within the same open window. Relations must point to the same source, and select options must exist at the destination. Locked or incompatible destinations reject a typed paste or an entire column. The clipboard also contains readable text for other apps, such as relation names rather than links. Copy again if the window has been reloaded.
 
